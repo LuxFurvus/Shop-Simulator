@@ -5,7 +5,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
 endif()
 
 if(NOT CMAKE_HOST_WIN32)
-    message(FATAL_ERROR "ShopSimulator requires a Windows host with MSVC and Windows SDK. See README.md.")
+    message(FATAL_ERROR "ShopSimulator requires a Windows host with MSVC and Windows SDK. See GENPLAN.md.")
 endif()
 
 # Set before project() so compiler checks and all subsequent targets use the same CRT.
@@ -14,13 +14,13 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 project(ShopSimulator VERSION 0.1.0 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    message(FATAL_ERROR "Select Microsoft Visual C++ for both C and C++. Install Desktop development with C++ and Windows SDK in Visual Studio Installer. See README.md.")
+    message(FATAL_ERROR "Select Microsoft Visual C++ for both C and C++. Install Desktop development with C++ and Windows SDK in Visual Studio Installer. See GENPLAN.md.")
 endif()
 
 string(TOLOWER "${CMAKE_C_COMPILER_ARCHITECTURE_ID}" SHOP_SIMULATOR_C_ARCHITECTURE)
 string(TOLOWER "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" SHOP_SIMULATOR_CXX_ARCHITECTURE)
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT SHOP_SIMULATOR_C_ARCHITECTURE STREQUAL "x64" OR NOT SHOP_SIMULATOR_CXX_ARCHITECTURE STREQUAL "x64")
-    message(FATAL_ERROR "Only Windows x64 is supported. Select an x64 MSVC toolchain in Rider or open Developer PowerShell with the x64 target architecture. See README.md.")
+    message(FATAL_ERROR "Only Windows x64 is supported. Select an x64 MSVC toolchain in Rider or open Developer PowerShell with the x64 target architecture. See GENPLAN.md.")
 endif()
 
 set(CMAKE_C_STANDARD 11)
@@ -37,7 +37,7 @@ foreach(SHOP_SIMULATOR_SDK_LIBRARY IN ITEMS ws2_32 crypt32 shell32)
         HINTS ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES} ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES} ENV LIB
     )
     if(NOT SHOP_SIMULATOR_${SHOP_SIMULATOR_SDK_LIBRARY}_LIBRARY)
-        message(FATAL_ERROR "Windows SDK library ${SHOP_SIMULATOR_SDK_LIBRARY}.lib is missing. Install Windows 10/11 SDK and select an x64 MSVC environment. See README.md.")
+        message(FATAL_ERROR "Windows SDK library ${SHOP_SIMULATOR_SDK_LIBRARY}.lib is missing. Install Windows 10/11 SDK and select an x64 MSVC environment. See GENPLAN.md.")
     endif()
 endforeach()
 
