@@ -82,11 +82,16 @@ target_include_directories(Ledger PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ledger
 target_link_libraries(Ledger PUBLIC Contracts)
 
 add_library(Application STATIC src/application/Application.cpp)
+add_library(Reporting STATIC src/reporting/Reporting.cpp)
+target_include_directories(Reporting PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/reporting/include")
+target_link_libraries(Reporting PUBLIC Contracts)
 target_include_directories(Application PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/application/include")
-target_link_libraries(Application PUBLIC Contracts PRIVATE TradeRules Ledger)
+target_link_libraries(Application PUBLIC Contracts PRIVATE Catalog TradeRules Ledger Reporting)
 
 add_library(StorageSqlite STATIC
     src/storage_sqlite/StorageSqlite.cpp
+    src/storage_sqlite/StorageQueries.cpp
+    src/storage_sqlite/OperationReader.cpp
     src/storage_sqlite/SqliteConnection.cpp
     src/storage_sqlite/Schema.cpp)
 target_include_directories(StorageSqlite PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/storage_sqlite/include")
@@ -101,10 +106,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/web/index.html"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/style.css"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/api.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/accounting.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/index.html" SHOP_HTML)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/style.css" SHOP_CSS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/api.js" SHOP_API)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/accounting.js" SHOP_ACCOUNTING)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js" SHOP_UI)
 configure_file(src/web_assets/WebAssets.cpp.in generated/WebAssets.cpp @ONLY)
 add_library(WebAssets STATIC "${CMAKE_CURRENT_BINARY_DIR}/generated/WebAssets.cpp")
@@ -125,7 +132,7 @@ target_link_libraries(ShopSimulator PRIVATE WindowsHost)
 # Retain the project's sole global main() while launching without a console window.
 target_link_options(ShopSimulator PRIVATE /ENTRY:mainCRTStartup)
 
-foreach(SHOP_TARGET IN ITEMS Catalog TradeRules Ledger Application StorageSqlite JsonCodec WebAssets HttpServer WindowsHost ShopSimulator)
+foreach(SHOP_TARGET IN ITEMS Catalog TradeRules Ledger Reporting Application StorageSqlite JsonCodec WebAssets HttpServer WindowsHost ShopSimulator)
     target_compile_options(${SHOP_TARGET} PRIVATE /utf-8 /W4 /permissive-)
 endforeach()
 

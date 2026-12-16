@@ -8,6 +8,9 @@ namespace shop {
 class SqliteConnection {
 private:
     sqlite3* handle_ = nullptr;
+private:
+    static std::string Fold(const std::string& text);
+    static void FoldSql(sqlite3_context* context, int count, sqlite3_value** values);
 public:
     explicit SqliteConnection(const std::filesystem::path& path);
     ~SqliteConnection();
@@ -16,6 +19,7 @@ public:
     sqlite3* Handle() const;
     void Execute(const char* sql);
     void Rollback() noexcept;
+    void Backup(const std::filesystem::path& path);
 };
 
 class SqliteStatement {

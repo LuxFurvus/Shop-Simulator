@@ -14,6 +14,9 @@ WebAsset WebAssets::Find(const std::string& path)
     } else if (path == "/assets/api.js") {
         asset.contentType = "text/javascript; charset=utf-8";
         asset.content = R"SHOPAPI(@SHOP_API@)SHOPAPI";
+    } else if (path == "/assets/accounting.js") {
+        asset.contentType = "text/javascript; charset=utf-8";
+        asset.content = R"SHOPACCOUNTING(@SHOP_ACCOUNTING@)SHOPACCOUNTING";
     } else if (path == "/assets/ui.js") {
         asset.contentType = "text/javascript; charset=utf-8";
         asset.content = R"SHOPUI(@SHOP_UI@)SHOPUI";

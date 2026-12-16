@@ -1,7 +1,9 @@
 import { ApiClient } from "/assets/api.js";
+import { AccountingUi } from "/assets/accounting.js";
 
 class UiController {
   #api;
+  #accounting;
   #state = null;
   #pending = null;
   #busy = false;
@@ -48,10 +50,12 @@ class UiController {
     document.body.dataset.lifecycle = this.#lifecycle;
     document.body.dataset.busy = working ? "true" : "false";
     const blocked = this.#busy || this.#refreshing || !running || this.#pending !== null || this.#state === null;
-    const controls = document.querySelectorAll("form input, form select, form button");
+    const controls = document.querySelectorAll("#supply-form input, #supply-form select, #supply-form button, #sale-form input, #sale-form select, #sale-form button");
     for (const control of controls) {
       control.disabled = blocked;
     }
+    this.#accounting.setBlocked(blocked);
+    this.#accounting.setActive(running);
     const exit = this.#element("exit");
     exit.disabled = this.#busy || !running;
     exit.hidden = !running;
@@ -193,13 +197,14 @@ class UiController {
       card.append(heading, description, requirements);
       stages.append(card);
     }
+    this.#accounting.updateState(state);
     this.#controls();
   }
 
   #renderOperations(operations) {
     const table = this.#element("operations");
     table.replaceChildren();
-    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара" };
+    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", debt_payment: "Оплата долга", day_closed: "День завершён" };
     for (const operation of operations) {
       const row = this.#make("tr", "", "");
       const number = this.#make("td", "", `№ ${operation.id}`);
@@ -216,7 +221,7 @@ class UiController {
         kindCell.append(reason);
       }
       const product = this.#make("td", "", operation.productName || "—");
-      if (operation.productId) {
+      if (operation.quantity > 0) {
         const price = this.#money(operation.price);
         const detail = this.#make("span", "operation-sub", `${operation.quantity} ед. × ${price}`);
         product.append(detail);
@@ -226,7 +231,7 @@ class UiController {
       const before = this.#money(operation.cashBefore);
       const after = this.#money(operation.cashAfter);
       const cash = this.#make("td", "", `${before} → ${after}`);
-      const stockText = operation.productId ? `${operation.stockBefore} → ${operation.stockAfter}` : "—";
+      const stockText = operation.quantity > 0 ? `${operation.stockBefore} → ${operation.stockAfter}` : "—";
       const stock = this.#make("td", "", stockText);
       row.append(number, kindCell, product, total, cash, stock);
       table.append(row);
@@ -255,9 +260,13 @@ class UiController {
       const text = sessionStorage.getItem("shop-pending-command");
       if (!text) return;
       const pending = JSON.parse(text);
-      const validPath = pending.path === "/api/supply" || pending.path === "/api/sale";
+      const tradePath = pending.path === "/api/supply" || pending.path === "/api/sale";
       const validQuantity = Number.isInteger(pending.command.quantity);
-      if (validPath && validQuantity && typeof pending.command.id === "string" && typeof pending.command.productId === "string") {
+      const validTrade = tradePath && validQuantity && typeof pending.command.productId === "string";
+      const validWithdraw = pending.path === "/api/withdraw" && typeof pending.command.amount === "string";
+      const validPrice = pending.path === "/api/price" && typeof pending.command.productId === "string" && typeof pending.command.retailPrice === "string";
+      const validDay = pending.path === "/api/end-day" && Number.isInteger(pending.command.expectedDay);
+      if ((validTrade || validWithdraw || validPrice || validDay) && typeof pending.command.id === "string") {
         this.#pending = pending;
       }
     } catch {
@@ -316,7 +325,8 @@ class UiController {
       this.#renderState(response.state);
       this.#renderOperations(response.operations);
       this.#notice(response.message, response.accepted ? "success" : "error");
-      if (animate) {
+      const trade = pending.path === "/api/supply" || pending.path === "/api/sale";
+      if (animate && trade) {
         const scene = this.#element("scene");
         const kind = pending.path === "/api/supply" ? "supply" : "sale";
         scene.dataset.event = response.accepted ? kind : "unfulfilled";
@@ -352,12 +362,23 @@ class UiController {
     }
   }
 
+  async #queue(path, fields) {
+    if (this.#busy || this.#refreshing || this.#lifecycle !== "running" || this.#pending !== null) return;
+    const id = crypto.randomUUID();
+    this.#pending = { path, command: { id, ...fields } };
+    this.#savePending();
+    await this.#sendPending();
+  }
   constructor() {
     const meta = document.querySelector('meta[name="session-token"]');
     this.#api = new ApiClient(meta.content);
+    this.#accounting = new AccountingUi(this.#api, (path, command) => this.#queue(path, command));
   }
 
+
+
   start() {
+    this.#accounting.start();
     for (const kind of ["supply", "sale"]) {
       const form = this.#element(`${kind}-form`);
       form.addEventListener("submit", event => this.#submit(kind, event));

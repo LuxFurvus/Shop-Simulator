@@ -5,8 +5,8 @@
 #include <vector>
 
 namespace shop {
-enum class CommandType { Supply, Sale };
-enum class OperationType { Opening, Supply, Sale, Unfulfilled };
+enum class CommandType { Supply, Sale, Withdraw, Price, EndDay };
+enum class OperationType { Opening, Supply, Sale, Unfulfilled, Withdrawal, PriceChange, RentAccrued, DebtPayment, DayClosed };
 
 struct Product {
     std::string id;
@@ -26,6 +26,7 @@ struct GameState {
     std::int64_t pointId = 1;
     std::int64_t cash = 0;
     std::int64_t debt = 0;
+    std::int64_t wallet = 0;
     std::int64_t capacity = 100;
     std::int64_t day = 1;
     std::int64_t completedDays = 0;
@@ -42,12 +43,26 @@ struct TradeCommand {
     std::int64_t quantity = 0;
 };
 
+struct WithdrawalCommand { std::string id; std::int64_t amount = 0; };
+struct PriceChangeCommand { std::string id; std::string productId; std::int64_t retailPrice = 0; };
+struct EndDayCommand { std::string id; std::int64_t expectedDay = 0; };
+
+struct Command {
+    std::string id;
+    CommandType type = CommandType::Supply;
+    std::string productId;
+    std::int64_t quantity = 0;
+    std::int64_t amount = 0;
+    std::int64_t expectedDay = 0;
+};
+
 struct Operation {
     std::int64_t id = 0;
     std::int64_t day = 1;
     std::int64_t pointId = 1;
     OperationType type = OperationType::Opening;
     std::string source;
+    std::string commandId;
     std::string productId;
     std::string productName;
     std::int64_t quantity = 0;
@@ -59,6 +74,10 @@ struct Operation {
     std::int64_t stockAfter = 0;
     std::int64_t debtBefore = 0;
     std::int64_t debtAfter = 0;
+    std::int64_t walletBefore = 0;
+    std::int64_t walletAfter = 0;
+    std::int64_t priceBefore = 0;
+    std::int64_t priceAfter = 0;
     std::string reason;
 };
 
@@ -77,10 +96,11 @@ struct CommandResult {
     std::string code;
     std::string message;
     std::int64_t operationId = 0;
+    std::vector<std::int64_t> operationIds;
 };
 
 struct StoredCommand {
-    TradeCommand command;
+    Command command;
     CommandResult result;
 };
 
@@ -93,5 +113,75 @@ struct CommandResponse {
 struct StateSnapshot {
     GameState state;
     std::vector<Operation> operations;
+};
+
+struct TableQuery {
+    std::string search;
+    std::string availability = "all";
+    std::string productId;
+    std::string source;
+    std::string sort;
+    bool descending = false;
+    std::int64_t page = 1;
+    std::int64_t fromDay = 0;
+    std::int64_t toDay = 0;
+    std::int64_t pointId = 0;
+    int type = -1;
+};
+
+struct ProductPage {
+    std::vector<Product> items;
+    std::int64_t page = 1;
+    std::int64_t total = 0;
+    std::int64_t pages = 0;
+    std::int64_t revision = 0;
+};
+
+struct OperationPage {
+    std::vector<Operation> items;
+    std::int64_t page = 1;
+    std::int64_t total = 0;
+    std::int64_t pages = 0;
+    std::int64_t revision = 0;
+};
+
+struct Discrepancy {
+    std::string indicator;
+    std::string productId;
+    std::int64_t operationId = 0;
+    std::int64_t expected = 0;
+    std::int64_t actual = 0;
+};
+
+struct ReplayState {
+    GameState state;
+    bool openingSeen = false;
+    bool rentAccrued = false;
+    bool debtPaid = false;
+    std::string closingCommandId;
+    std::int64_t lastId = 0;
+    std::vector<Discrepancy> discrepancies;
+};
+
+struct FinancialReport {
+    std::int64_t fromDay = 1;
+    std::int64_t toDay = 1;
+    bool incomplete = false;
+    std::int64_t revenue = 0;
+    std::int64_t purchases = 0;
+    std::int64_t rentAccrued = 0;
+    std::int64_t rentPaid = 0;
+    std::int64_t expansion = 0;
+    std::int64_t withdrawals = 0;
+    std::int64_t result = 0;
+    GameState beginning;
+    GameState ending;
+};
+
+struct Reconciliation {
+    bool matched = false;
+    std::int64_t revision = 0;
+    std::int64_t operations = 0;
+    std::vector<Discrepancy> discrepancies;
 };
 }

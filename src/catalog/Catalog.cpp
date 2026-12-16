@@ -1,4 +1,5 @@
 #include <shop/Catalog.h>
+#include <limits>
 
 namespace shop {
 GameState Catalog::InitialState()
@@ -13,5 +14,41 @@ GameState Catalog::InitialState()
     state.products.push_back(milk);
     state.products.push_back(water);
     return state;
+}
+
+TradeDecision Catalog::ChangePrice(const GameState& state, const PriceChangeCommand& command)
+{
+    TradeDecision decision;
+    decision.state = state;
+    decision.code = "unknown_product";
+    decision.message = "Такого товара нет в ассортименте.";
+    for (auto& product : decision.state.products) {
+        if (product.id != command.productId) continue;
+        if (command.retailPrice < product.purchasePrice) {
+            decision.code = "price_below_purchase";
+            decision.message = "Розничная цена не может быть ниже закупочной.";
+            return decision;
+        }
+        if (command.retailPrice == product.retailPrice) {
+            decision.accepted = true;
+            decision.code = "unchanged";
+            decision.message = "Эта цена уже установлена.";
+            return decision;
+        }
+        const auto maximum = (std::numeric_limits<std::int64_t>::max)();
+        if (state.revision == maximum) {
+            decision.code = "overflow";
+            decision.message = "Действие превышает допустимые числовые пределы.";
+            return decision;
+        }
+        product.retailPrice = command.retailPrice;
+        ++decision.state.revision;
+        decision.accepted = true;
+        decision.recordEvent = true;
+        decision.code = "ok";
+        decision.message = "Новая цена сохранена. История продаж не изменена.";
+        return decision;
+    }
+    return decision;
 }
 }

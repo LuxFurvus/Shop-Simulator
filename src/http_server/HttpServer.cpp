@@ -27,6 +27,9 @@ private:
     bool Authorize(const httplib::Request& request, httplib::Response& response);
     void Configure();
     void Trade(const httplib::Request& request, httplib::Response& response, CommandType type);
+    void Action(const httplib::Request& request, httplib::Response& response, CommandType type);
+    void Query(const httplib::Request& request, httplib::Response& response, const std::string& kind);
+    static TableQuery TableParameters(const httplib::Request& request, bool operations);
     void Asset(const httplib::Request& request, httplib::Response& response);
     void Listen();
     void Stop() noexcept;
@@ -142,13 +145,16 @@ void HttpServerState::Configure()
         const auto body = JsonCodec::State(state);
         response.set_content(body, "application/json; charset=utf-8");
     });
-    server_.Get("/api/operations", [this](const httplib::Request&, httplib::Response& response) {
-        const auto operations = application_.Operations();
-        const auto body = JsonCodec::Operations(operations);
-        response.set_content(body, "application/json; charset=utf-8");
-    });
+    server_.Get("/api/operations", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "operations"); });
+    server_.Get("/api/products", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "products"); });
+    server_.Get(R"(/api/operations/([0-9]+))", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "detail"); });
+    server_.Get("/api/report", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "report"); });
+    server_.Get("/api/reconciliation", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "reconciliation"); });
     server_.Post("/api/supply", [this](const httplib::Request& request, httplib::Response& response) { Trade(request, response, CommandType::Supply); });
     server_.Post("/api/sale", [this](const httplib::Request& request, httplib::Response& response) { Trade(request, response, CommandType::Sale); });
+    server_.Post("/api/withdraw", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Withdraw); });
+    server_.Post("/api/price", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Price); });
+    server_.Post("/api/end-day", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::EndDay); });
     server_.Post("/api/exit", [this](const httplib::Request&, httplib::Response& response) {
         application_.RequestStop();
         response.status = 200;
@@ -250,5 +256,94 @@ std::string HttpServer::Start()
 void HttpServer::Wait()
 {
     state_->Wait();
+}
+}
+
+namespace shop {
+TableQuery HttpServerState::TableParameters(const httplib::Request& request, bool operations)
+{
+    TableQuery query;
+    query.descending = operations;
+    query.search = request.get_param_value("search");
+    query.sort = request.get_param_value("sort");
+    query.productId = request.get_param_value("productId");
+    query.source = request.get_param_value("source");
+    const auto availability = request.get_param_value("availability");
+    if (!availability.empty()) query.availability = availability;
+    const auto page = request.get_param_value("page");
+    if (!page.empty()) query.page = JsonCodec::Number(page);
+    const auto from = request.get_param_value("fromDay");
+    if (!from.empty()) query.fromDay = JsonCodec::Number(from);
+    const auto to = request.get_param_value("toDay");
+    if (!to.empty()) query.toDay = JsonCodec::Number(to);
+    const auto point = request.get_param_value("pointId");
+    if (!point.empty()) query.pointId = JsonCodec::Number(point);
+    const auto type = request.get_param_value("type");
+    query.type = JsonCodec::OperationTypeIndex(type);
+    const auto direction = request.get_param_value("direction");
+    if (!direction.empty()) {
+        if (direction != "asc" && direction != "desc") throw std::invalid_argument("Направление сортировки должно быть asc или desc.");
+        query.descending = direction == "desc";
+    }
+    return query;
+}
+
+void HttpServerState::Action(const httplib::Request& request, httplib::Response& response, CommandType type)
+{
+    try {
+        CommandResponse result;
+        if (type == CommandType::Withdraw) {
+            const auto command = JsonCodec::DecodeWithdrawal(request.body);
+            result = application_.Execute(command);
+        } else if (type == CommandType::Price) {
+            const auto command = JsonCodec::DecodePrice(request.body);
+            result = application_.Execute(command);
+        } else {
+            const auto command = JsonCodec::DecodeEndDay(request.body);
+            result = application_.Execute(command);
+        }
+        const auto body = JsonCodec::Command(result);
+        response.status = result.result.code == "command_conflict" ? 409 : 200;
+        response.set_content(body, "application/json; charset=utf-8");
+    } catch (const std::invalid_argument& error) {
+        const std::string message = error.what();
+        Error(response, 400, "invalid_request", message);
+    }
+}
+
+void HttpServerState::Query(const httplib::Request& request, httplib::Response& response, const std::string& kind)
+{
+    try {
+        std::string body;
+        if (kind == "operations") {
+            const auto query = TableParameters(request, true);
+            const auto result = application_.Operations(query);
+            body = JsonCodec::Operations(result);
+        } else if (kind == "products") {
+            const auto query = TableParameters(request, false);
+            const auto result = application_.Products(query);
+            body = JsonCodec::Products(result);
+        } else if (kind == "detail") {
+            const auto number = request.matches[1].str();
+            const auto id = JsonCodec::Number(number);
+            const auto result = application_.OperationDetails(id);
+            if (!result) { Error(response, 404, "not_found", "Операция не найдена."); return; }
+            body = JsonCodec::OperationDetails(*result);
+        } else if (kind == "report") {
+            const auto fromText = request.get_param_value("fromDay");
+            const auto toText = request.get_param_value("toDay");
+            const auto from = JsonCodec::Number(fromText);
+            const auto to = JsonCodec::Number(toText);
+            const auto result = application_.Report(from, to);
+            body = JsonCodec::Report(result);
+        } else {
+            const auto result = application_.Reconcile();
+            body = JsonCodec::Reconcile(result);
+        }
+        response.set_content(body, "application/json; charset=utf-8");
+    } catch (const std::invalid_argument& error) {
+        const std::string message = error.what();
+        Error(response, 400, "invalid_request", message);
+    }
 }
 }

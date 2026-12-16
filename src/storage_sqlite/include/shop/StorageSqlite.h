@@ -14,6 +14,7 @@ public:
     StorageSqlite(const std::filesystem::path& path, const GameState& initial, const Operation& opening);
     ~StorageSqlite() override;
     void Begin() override;
+    void BeginRead() override;
     void Commit() override;
     void Rollback() noexcept override;
     GameState LoadState() override;
@@ -22,5 +23,9 @@ public:
     std::vector<Operation> RecentOperations(int limit) override;
     std::optional<StoredCommand> FindCommand(const std::string& id) override;
     void SaveCommand(const StoredCommand& command) override;
+    ProductPage Products(const TableQuery& query) override;
+    OperationPage Operations(const TableQuery& query) override;
+    std::optional<Operation> FindOperation(std::int64_t id) override;
+    std::vector<Operation> ReadOperationsAfter(std::int64_t id, int limit) override;
 };
 }

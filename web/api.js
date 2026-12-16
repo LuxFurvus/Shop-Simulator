@@ -53,6 +53,13 @@ export class ApiClient {
     return this.#request("/api/operations", "GET", null);
   }
 
+  query(path, values) {
+    const parameters = new URLSearchParams(values);
+    const query = parameters.toString();
+    const url = query ? `${path}?${query}` : path;
+    return this.#request(url, "GET", null);
+  }
+
   trade(path, command) {
     return this.#request(path, "POST", command);
   }

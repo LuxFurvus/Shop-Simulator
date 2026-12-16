@@ -5,9 +5,19 @@ namespace shop {
 class JsonCodec {
 public:
     static TradeCommand DecodeCommand(const std::string& body, CommandType type);
+    static WithdrawalCommand DecodeWithdrawal(const std::string& body);
+    static PriceChangeCommand DecodePrice(const std::string& body);
+    static EndDayCommand DecodeEndDay(const std::string& body);
+    static std::int64_t Number(const std::string& text);
+    static int OperationTypeIndex(const std::string& name);
     static std::string State(const StateSnapshot& snapshot);
     static std::string Operations(const std::vector<Operation>& operations);
     static std::string Command(const CommandResponse& response);
     static std::string Error(const std::string& code, const std::string& message);
+    static std::string Products(const ProductPage& page);
+    static std::string Operations(const OperationPage& page);
+    static std::string OperationDetails(const Operation& operation);
+    static std::string Report(const FinancialReport& report);
+    static std::string Reconcile(const Reconciliation& result);
 };
 }
