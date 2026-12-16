@@ -5,6 +5,7 @@
 - Do not commit generated build directories, or Rider workspace state.
 
 Общий план развития приложения находится в файле `C:\Users\Admin\Desktop\Shop Simulator\GENPLAN.md`.
+Описание конечный характеристик приложения находится в файле `C:\Users\Admin\Desktop\Shop Simulator\TASK.md`.
 
 Структура полей в новых классах должна быть следующей:
 - private поля
