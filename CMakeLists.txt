@@ -77,7 +77,7 @@ add_library(TradeRules STATIC src/trade_rules/TradeRules.cpp)
 target_include_directories(TradeRules PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/trade_rules/include")
 target_link_libraries(TradeRules PUBLIC Contracts)
 
-add_library(Ledger STATIC src/ledger/Ledger.cpp)
+add_library(Ledger STATIC src/ledger/Ledger.cpp src/ledger/JournalReplay.cpp)
 target_include_directories(Ledger PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ledger/include")
 target_link_libraries(Ledger PUBLIC Contracts)
 
@@ -107,11 +107,15 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/web/style.css"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/api.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/accounting.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/money.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/operation_view.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/index.html" SHOP_HTML)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/style.css" SHOP_CSS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/api.js" SHOP_API)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/accounting.js" SHOP_ACCOUNTING)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/money.js" SHOP_MONEY)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/operation_view.js" SHOP_OPERATION_VIEW)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js" SHOP_UI)
 configure_file(src/web_assets/WebAssets.cpp.in generated/WebAssets.cpp @ONLY)
 add_library(WebAssets STATIC "${CMAKE_CURRENT_BINARY_DIR}/generated/WebAssets.cpp")

@@ -1,6 +1,11 @@
+import { MoneyFormatter } from "/assets/money.js";
+import { OperationView } from "/assets/operation_view.js";
+
 export class AccountingUi {
   #api;
   #submit;
+  #resync;
+  #reconcileWanted = false;
   #state = null;
   #active = true;
   #blocked = true;
@@ -8,7 +13,7 @@ export class AccountingUi {
   #pages = { products: 1, journal: 1 };
   #pageCounts = { products: 0, journal: 0 };
   #runs = { products: 0, journal: 0, report: 0, detail: 0, reconciliation: 0 };
-  #names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Начисление аренды", debt_payment: "Оплата долга", day_closed: "Завершение дня" };
+  #names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Начисление аренды", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня" };
 
   #element(id) { return document.getElementById(id); }
 
@@ -22,17 +27,6 @@ export class AccountingUi {
   #text(id, text) {
     const element = this.#element(id);
     element.textContent = text;
-  }
-
-  #money(value) {
-    const amount = BigInt(value);
-    const positive = amount < 0n ? -amount : amount;
-    const whole = positive / 100n;
-    const fraction = positive % 100n;
-    const wholeText = whole.toLocaleString("ru-RU");
-    const fractionText = String(fraction);
-    const padded = fractionText.padStart(2, "0");
-    return `${amount < 0n ? "−" : ""}${wholeText},${padded} ₽`;
   }
 
   #decimal(value) {
@@ -61,15 +55,15 @@ export class AccountingUi {
   async #loadTable(kind) {
     if (!this.#active || this.#state === null) return;
     const run = ++this.#runs[kind];
-    const query = { ...this.#queries[kind], page: this.#pages[kind] };
-    const path = kind === "products" ? "/api/products" : "/api/operations";
+    const expected = this.#state.revision;
+    const query = { ...this.#queries[kind], page: this.#pages[kind], expectedRevision: expected };
+    const path = kind === "products" ? "/api/products" : "/api/journal";
+    this.#clearTable(kind);
     this.#text(`${kind}-status`, "Загружаем страницу…");
     try {
       const page = await this.#api.query(path, query);
       if (!this.#active || run !== this.#runs[kind]) return;
-      const received = BigInt(page.revision);
-      const current = BigInt(this.#state.revision);
-      if (received < current) return;
+      if (page.revision !== expected || this.#state.revision !== expected) { this.#stale(kind); return; }
       this.#pages[kind] = page.page;
       this.#pageCounts[kind] = page.pages;
       if (kind === "products") this.#renderProducts(page.items);
@@ -82,7 +76,7 @@ export class AccountingUi {
       previous.disabled = page.page <= 1;
       next.disabled = page.page >= page.pages;
     } catch (error) {
-      if (this.#active && run === this.#runs[kind]) this.#text(`${kind}-status`, error.message);
+      if (this.#active && run === this.#runs[kind]) this.#readError(kind, error);
     }
   }
 
@@ -95,9 +89,9 @@ export class AccountingUi {
       const code = this.#make("span", "operation-sub", product.id);
       name.append(code);
       const stock = this.#make("td", "", `${product.stock} ед.`);
-      const purchaseText = this.#money(product.purchasePrice);
+      const purchaseText = MoneyFormatter.Amount(product.purchasePrice);
       const purchase = this.#make("td", "", purchaseText);
-      const retailText = this.#money(product.retailPrice);
+      const retailText = MoneyFormatter.Amount(product.retailPrice);
       const retail = this.#make("td", "", retailText);
       const editor = this.#make("td", "", "");
       const form = this.#make("form", "price-editor", "");
@@ -148,20 +142,33 @@ export class AccountingUi {
       const sourceNode = this.#make("span", "operation-sub", source);
       type.append(sourceNode);
       const product = this.#make("td", "", operation.productName || "—");
-      const totalText = this.#money(operation.total);
-      const total = this.#make("td", "", totalText);
-      const before = this.#money(operation.cashBefore);
-      const after = this.#money(operation.cashAfter);
+      const description = OperationView.Details(operation);
+      if (description) {
+        const detail = this.#make("span", "operation-sub", description);
+        product.append(detail);
+      }
+      if (operation.reason && operation.quantity > 0) {
+        const reason = this.#make("span", "operation-reason", operation.reason);
+        product.append(reason);
+      }
+      const movements = [];
+      for (const field of ["cashDelta", "walletDelta"]) {
+        const formatted = MoneyFormatter.Change(operation[field]);
+        const cell = this.#make("td", "money-movement", formatted);
+        movements.push(cell);
+      }
+      const before = MoneyFormatter.Amount(operation.cashBefore);
+      const after = MoneyFormatter.Amount(operation.cashAfter);
       const cash = this.#make("td", "", `${before} → ${after}`);
       const action = this.#make("td", "", "");
       const button = this.#make("button", "button quiet", "Открыть");
       button.type = "button";
       button.addEventListener("click", () => this.#detail(operation.id));
       action.append(button);
-      row.append(number, type, product, total, cash, action);
+      row.append(number, type, product, ...movements, cash, action);
       table.append(row);
     }
-    if (operations.length === 0) this.#empty(table, 6);
+    if (operations.length === 0) this.#empty(table, 7);
   }
 
   #detailValue(list, label, value) {
@@ -177,7 +184,7 @@ export class AccountingUi {
     this.#text("operation-detail", "Загружаем операцию…");
     if (!dialog.open) dialog.showModal();
     try {
-      const operation = await this.#api.query(`/api/operations/${id}`, {});
+      const operation = await this.#api.query(`/api/journal/${id}`, {});
       if (!this.#active || run !== this.#runs.detail) return;
       this.#text("operation-title", `№ ${operation.id} · ${this.#names[operation.type]}`);
       const container = this.#element("operation-detail");
@@ -191,36 +198,48 @@ export class AccountingUi {
       this.#detailValue(list, "Товар", operation.productName || "Без товарных строк");
       if (operation.quantity > 0) {
         this.#detailValue(list, "Количество", operation.quantity);
-        const price = this.#money(operation.price);
+        const price = MoneyFormatter.Amount(operation.price);
         this.#detailValue(list, "Историческая цена", price);
         this.#detailValue(list, "Остаток", `${operation.stockBefore} → ${operation.stockAfter}`);
       }
       if (operation.type === "price_change") {
-        const before = this.#money(operation.priceBefore);
-        const after = this.#money(operation.priceAfter);
+        const before = MoneyFormatter.Amount(operation.priceBefore);
+        const after = MoneyFormatter.Amount(operation.priceAfter);
         this.#detailValue(list, "Розничная цена", `${before} → ${after}`);
       }
-      const total = this.#money(operation.total);
-      this.#detailValue(list, "Сумма", total);
-      for (const [field, label] of [["cash", "Касса"], ["debt", "Долг"], ["wallet", "Кошелёк"]]) {
-        const before = this.#money(operation[`${field}Before`]);
-        const after = this.#money(operation[`${field}After`]);
-        this.#detailValue(list, label, `${before} → ${after}`);
+      const totalLabel = OperationView.TotalLabel(operation.type);
+      if (totalLabel) {
+        const total = MoneyFormatter.Amount(operation.total);
+        this.#detailValue(list, totalLabel, total);
+      }
+      for (const [field, label] of [["cash", "Касса"], ["wallet", "Кошелёк"]]) {
+        const before = MoneyFormatter.Amount(operation[`${field}Before`]);
+        const after = MoneyFormatter.Amount(operation[`${field}After`]);
+        const movement = MoneyFormatter.Change(operation[`${field}Delta`]);
+        this.#detailValue(list, label, `${before} → ${after}; изменение ${movement}`);
       }
       if (operation.reason) this.#detailValue(list, "Причина", operation.reason);
       if (operation.type === "day_closed") {
-        const nextDay = operation.day + 1;
-        this.#detailValue(list, "Следующий день", nextDay);
+        this.#detailValue(list, "Переход дня", `${operation.day} → ${operation.nextDay}`);
       }
       container.append(list);
+      const sources = this.#make("p", "table-note", "Исходные записи журнала: ");
+      for (const sourceId of operation.operationIds) {
+        const link = this.#make("a", "", `№ ${sourceId} `);
+        link.href = `/api/operations/${sourceId}`;
+        link.target = "_blank";
+        link.rel = "noopener";
+        sources.append(link);
+      }
+      container.append(sources);
     } catch (error) {
       if (this.#active && run === this.#runs.detail) this.#text("operation-detail", error.message);
     }
   }
 
-  #reportValue(container, label, value) {
+  #reportValue(container, label, value, movement) {
     const line = this.#make("p", "", label);
-    const formatted = this.#money(value);
+    const formatted = movement ? MoneyFormatter.Change(value) : MoneyFormatter.Amount(value);
     const amount = this.#make("strong", "", formatted);
     line.append(amount);
     container.append(line);
@@ -230,23 +249,27 @@ export class AccountingUi {
     if (!this.#active || this.#state === null) return;
     const run = ++this.#runs.report;
     const query = this.#values("report-filter");
+    const expected = this.#state.revision;
+    query.expectedRevision = expected;
     this.#text("report-result", "Рассчитываем отчёт по журналу…");
     try {
       const report = await this.#api.query("/api/report", query);
       if (!this.#active || run !== this.#runs.report) return;
+      if (report.revision !== expected || this.#state.revision !== expected) { this.#stale("report"); return; }
       const container = this.#element("report-result");
       container.replaceChildren();
-      const status = report.incomplete ? "Текущий день ещё не завершён; аренда за него пока не начислена." : "Все дни выбранного периода завершены.";
+      const status = report.incomplete ? "Текущий день ещё не завершён; аренда за него пока не списана." : "Все дни выбранного периода завершены.";
       const heading = this.#make("p", "", `Дни ${report.fromDay}–${report.toDay}. ${status}`);
       const values = this.#make("div", "report-values", "");
-      for (const [field, label] of [["revenue", "Выручка"], ["purchases", "Оплаченные закупки"], ["rentAccrued", "Начисленная аренда"], ["rentPaid", "Оплаченная аренда"], ["expansion", "Расширение"], ["result", "Денежный результат"], ["withdrawals", "Изъятия (отдельно)"], ["walletChange", "Изменение кошелька"]]) {
-        this.#reportValue(values, label, report[field]);
+      for (const [field, label] of [["revenue", "Выручка"], ["purchases", "Закупки"], ["rent", "Аренда"], ["expansion", "Расширение"], ["result", "Денежный результат"], ["withdrawals", "Изъятия (отдельно)"], ["walletChange", "Изменение кошелька"]]) {
+        const movement = field === "result" || field === "walletChange";
+        this.#reportValue(values, label, report[field], movement);
       }
       container.append(heading, values);
       const balances = this.#make("dl", "detail-values", "");
-      for (const [field, label] of [["cash", "Касса"], ["debt", "Долг"], ["wallet", "Кошелёк"]]) {
-        const before = this.#money(report.beginning[field]);
-        const after = this.#money(report.ending[field]);
+      for (const [field, label] of [["cash", "Касса"], ["wallet", "Кошелёк"]]) {
+        const before = MoneyFormatter.Amount(report.beginning[field]);
+        const after = MoneyFormatter.Amount(report.ending[field]);
         this.#detailValue(balances, `${label}: начало → конец`, `${before} → ${after}`);
       }
       container.append(balances);
@@ -277,44 +300,77 @@ export class AccountingUi {
       scroll.append(table);
       container.append(scroll);
     } catch (error) {
-      if (this.#active && run === this.#runs.report) this.#text("report-result", error.message);
+      if (this.#active && run === this.#runs.report) this.#readError("report", error);
     }
   }
 
   async #reconcile() {
     if (!this.#active || this.#state === null) return;
+    this.#reconcileWanted = true;
+    const expected = this.#state.revision;
     const run = ++this.#runs.reconciliation;
     const button = this.#element("reconcile");
     button.disabled = true;
     this.#text("reconcile-result", "Восстанавливаем состояние по всей истории…");
     try {
-      const result = await this.#api.query("/api/reconciliation", {});
+      const result = await this.#api.query("/api/reconciliation", { expectedRevision: expected });
       if (!this.#active || run !== this.#runs.reconciliation) return;
+      if (result.revision !== expected || this.#state.revision !== expected) { this.#stale("reconciliation"); return; }
+      this.#reconcileWanted = false;
       const container = this.#element("reconcile-result");
       container.replaceChildren();
-      const message = result.matched ? `Сверка успешна. Проверено операций: ${result.operations}.` : `Найдены расхождения. Проверено операций: ${result.operations}. Данные не изменены.`;
+      const message = !result.complete ? `Восстановление остановлено. Итоговые остатки не проверены. Обработано операций: ${result.operations}.` : result.matched ? `Сверка успешна. Проверено операций: ${result.operations}.` : `Найдены расхождения. Проверено операций: ${result.operations}. Данные не изменены.`;
       const heading = this.#make("p", result.matched ? "success-text" : "danger-text", message);
       container.append(heading);
-      const labels = { cash: "Касса", wallet: "Кошелёк", debt: "Долг", stock: "Остаток", revenue: "Выручка", retail_price: "Розничная цена", purchase_price: "Закупочная цена", cash_before: "Касса до", cash_after: "Касса после", debt_before: "Долг до", debt_after: "Долг после", wallet_before: "Кошелёк до", wallet_after: "Кошелёк после", stock_before: "Остаток до", stock_after: "Остаток после", day: "Игровой день", completed_days: "Завершённые дни", historical_price: "Историческая цена", price_before: "Цена до изменения", payment: "Сумма оплаты", rent_amount: "Начисленная аренда", total: "Сумма операции", opening_capital: "Начальный капитал", revision: "Число изменений состояния", order: "Порядок операций", point: "Номер точки", missing_opening: "Наличие начального капитала", duplicate_opening: "Повтор начального капитала", opening: "Открытие игры", closing_order: "Порядок закрытия дня", closing_command: "Связь записей закрытия дня", product: "Наличие товара", trade_arithmetic: "Арифметика товарной операции", unfulfilled_stock: "Причина отказа покупателю", price_floor: "Цена не ниже закупочной", duplicate_rent: "Повтор начисления аренды", payment_order: "Порядок оплаты долга", missing_rent: "Начисление аренды при закрытии дня", missing_payment: "Неоплаченная доступная часть долга", nonnegative_balances: "Неотрицательные деньги и долг", stock_bounds: "Допустимый остаток товара", capacity: "Вместимость склада", unfinished_day: "Незавершённая цепочка закрытия дня" };
+      const labels = { cash: "Касса", wallet: "Кошелёк", debt: "Долг", stock: "Остаток", revenue: "Выручка", retail_price: "Розничная цена", purchase_price: "Закупочная цена", cash_before: "Касса до", cash_after: "Касса после", debt_before: "Долг до", debt_after: "Долг после", wallet_before: "Кошелёк до", wallet_after: "Кошелёк после", stock_before: "Остаток до", stock_after: "Остаток после", day: "Игровой день", completed_days: "Завершённые дни", historical_price: "Историческая цена", price_before: "Цена до изменения", payment: "Сумма оплаты", rent_amount: "Начисленная аренда", total: "Сумма операции", opening_capital: "Начальный капитал", revision: "Число изменений состояния", order: "Порядок операций", point: "Номер точки", missing_opening: "Наличие начального капитала", duplicate_opening: "Повтор начального капитала", opening: "Открытие игры", closing_order: "Порядок закрытия дня", closing_command: "Связь записей закрытия дня", product: "Наличие товара", trade_arithmetic: "Арифметика товарной операции", unfulfilled_stock: "Причина отказа покупателю", price_floor: "Цена не ниже закупочной", duplicate_rent: "Повтор начисления аренды", payment_order: "Порядок оплаты долга", missing_rent: "Начисление аренды при закрытии дня", missing_payment: "Неоплаченная доступная часть долга", nonnegative_balances: "Допустимые балансы", stock_bounds: "Допустимый остаток товара", capacity: "Вместимость склада", unfinished_day: "Незавершённая цепочка закрытия дня" };
       const moneyFields = ["cash", "wallet", "debt", "revenue", "retail_price", "purchase_price", "cash_before", "cash_after", "debt_before", "debt_after", "wallet_before", "wallet_after", "historical_price", "price_before", "payment", "rent_amount", "total", "opening_capital", "missing_payment"];
       for (const difference of result.discrepancies) {
         const monetary = moneyFields.includes(difference.indicator);
-        const expected = monetary ? this.#money(difference.expected) : difference.expected;
-        const actual = monetary ? this.#money(difference.actual) : difference.actual;
-        const label = labels[difference.indicator] || difference.indicator;
-        const line = this.#make("p", "danger-text", `${label}; точка ${difference.pointId}${difference.productId ? `, товар ${difference.productId}` : ""}${difference.operationId !== "0" ? `, операция № ${difference.operationId}` : ""}: ожидается ${expected}, фактически ${actual}.`);
+        const expected = monetary ? MoneyFormatter.Amount(difference.expected) : difference.expected;
+        const actual = monetary ? MoneyFormatter.Amount(difference.actual) : difference.actual;
+        const label = labels[difference.indicator] || "Проверка операции";
+        const description = difference.message || "Обнаружено расхождение.";
+        const values = difference.hasValues ? ` Ожидается ${expected}, фактически ${actual}.` : "";
+        const line = this.#make("p", "danger-text", `${label}: ${description} Точка ${difference.pointId}${difference.productId ? `, товар ${difference.productId}` : ""}${difference.operationId !== "0" ? `, операция № ${difference.operationId}` : ""}.${values}`);
         container.append(line);
       }
     } catch (error) {
-      if (this.#active && run === this.#runs.reconciliation) this.#text("reconcile-result", error.message);
+      if (this.#active && run === this.#runs.reconciliation) {
+        if (error.code !== "state_changed") this.#reconcileWanted = false;
+        this.#readError("reconciliation", error);
+      }
     } finally {
       if (this.#active && run === this.#runs.reconciliation) button.disabled = false;
     }
   }
 
-  constructor(api, submit) {
+  #clearTable(kind) {
+    const table = this.#element(`${kind === "products" ? "products" : "journal"}-table`);
+    table.replaceChildren();
+    for (const suffix of ["prev", "next"]) {
+      const button = this.#element(`${kind}-${suffix}`);
+      button.disabled = true;
+    }
+  }
+
+  #stale(kind) {
+    if (kind === "products" || kind === "journal") this.#clearTable(kind);
+    const refreshing = this.#resync();
+    const message = refreshing ? "Данные изменились в другой вкладке. Обновляем состояние…" : "Данные устарели. Нажмите «Обновить состояние».";
+    const target = kind === "reconciliation" ? "reconcile-result" : kind === "report" ? "report-result" : `${kind}-status`;
+    this.#text(target, message);
+  }
+
+  #readError(kind, error) {
+    if (error.code === "state_changed") { this.#stale(kind); return; }
+    const target = kind === "reconciliation" ? "reconcile-result" : kind === "report" ? "report-result" : `${kind}-status`;
+    this.#text(target, error.message);
+  }
+
+  constructor(api, submit, resync) {
     this.#api = api;
     this.#submit = submit;
+    this.#resync = resync;
   }
 
   static ParseAmount(value) {
@@ -329,6 +385,8 @@ export class AccountingUi {
     if (amount <= 0n || amount > 9223372036854775807n) throw new Error("Сумма должна быть положительной и находиться в допустимом диапазоне.");
     return String(amount);
   }
+
+  showJournal(id) { this.#detail(id); }
 
   setBlocked(blocked) {
     this.#blocked = blocked;
@@ -346,22 +404,33 @@ export class AccountingUi {
     }
   }
 
+  beginRefresh() {
+    for (const kind of ["products", "journal"]) {
+      ++this.#runs[kind];
+      this.#clearTable(kind);
+      this.#text(`${kind}-status`, "Обновляем состояние…");
+    }
+    ++this.#runs.report;
+    ++this.#runs.reconciliation;
+    this.#text("report-result", "Обновляем состояние…");
+    this.#text("reconcile-result", "Обновляем состояние. Предыдущая сверка не применяется.");
+    const button = this.#element("reconcile");
+    button.disabled = false;
+  }
+
   updateState(state) {
     if (!this.#active) return;
     const previousDay = this.#state === null ? null : this.#state.day;
-    const revisionChanged = this.#state === null || this.#state.revision !== state.revision;
     this.#state = state;
-    const wallet = this.#money(state.wallet);
-    const debt = this.#money(state.debt);
+    const wallet = MoneyFormatter.Amount(state.wallet);
     this.#text("wallet", wallet);
-    this.#text("debt", debt);
-    this.#text("completed-days", `Завершённых дней: ${state.completedDays}. Следующее закрытие дня начислит 50 ₽.`);
+    this.#text("completed-days", `Завершённых дней: ${state.completedDays}. Следующее закрытие дня спишет 50 ₽ из кассы.`);
     const to = this.#element("report-to");
     const from = this.#element("report-from");
     if (previousDay === null) to.value = state.day;
     to.max = state.day;
     from.max = state.day;
-    if (revisionChanged) {
+    {
       ++this.#runs.reconciliation;
       const button = this.#element("reconcile");
       button.disabled = false;
@@ -370,6 +439,7 @@ export class AccountingUi {
     this.#loadTable("products");
     this.#loadTable("journal");
     this.#loadReport();
+    if (this.#reconcileWanted) this.#reconcile();
   }
 
   start() {

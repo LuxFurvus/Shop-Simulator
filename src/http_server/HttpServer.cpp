@@ -1,5 +1,6 @@
 #include <shop/HttpServer.h>
 #include <shop/Application.h>
+#include <shop/StateChanged.h>
 #include <shop/JsonCodec.h>
 #include <shop/WebAssets.h>
 #include <httplib.h>
@@ -30,6 +31,7 @@ private:
     void Action(const httplib::Request& request, httplib::Response& response, CommandType type);
     void Query(const httplib::Request& request, httplib::Response& response, const std::string& kind);
     static TableQuery TableParameters(const httplib::Request& request, bool operations);
+    static std::optional<std::int64_t> ExpectedRevision(const httplib::Request& request);
     void Asset(const httplib::Request& request, httplib::Response& response);
     void Listen();
     void Stop() noexcept;
@@ -145,6 +147,8 @@ void HttpServerState::Configure()
         const auto body = JsonCodec::State(state);
         response.set_content(body, "application/json; charset=utf-8");
     });
+    server_.Get("/api/journal", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "journal"); });
+    server_.Get(R"(/api/journal/([0-9]+))", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "journal_detail"); });
     server_.Get("/api/operations", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "operations"); });
     server_.Get("/api/products", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "products"); });
     server_.Get(R"(/api/operations/([0-9]+))", [this](const httplib::Request& request, httplib::Response& response) { Query(request, response, "detail"); });
@@ -280,6 +284,7 @@ TableQuery HttpServerState::TableParameters(const httplib::Request& request, boo
     if (!point.empty()) query.pointId = JsonCodec::Number(point);
     const auto type = request.get_param_value("type");
     query.type = JsonCodec::OperationTypeIndex(type);
+    query.expectedRevision = ExpectedRevision(request);
     const auto direction = request.get_param_value("direction");
     if (!direction.empty()) {
         if (direction != "asc" && direction != "desc") throw std::invalid_argument("Направление сортировки должно быть asc или desc.");
@@ -315,7 +320,17 @@ void HttpServerState::Query(const httplib::Request& request, httplib::Response& 
 {
     try {
         std::string body;
-        if (kind == "operations") {
+        if (kind == "journal") {
+            const auto query = TableParameters(request, true);
+            const auto result = application_.Journal(query);
+            body = JsonCodec::Journal(result);
+        } else if (kind == "journal_detail") {
+            const auto number = request.matches[1].str();
+            const auto id = JsonCodec::Number(number);
+            const auto result = application_.JournalDetails(id);
+            if (!result) { Error(response, 404, "not_found", "Запись журнала не найдена."); return; }
+            body = JsonCodec::JournalDetails(*result);
+        } else if (kind == "operations") {
             const auto query = TableParameters(request, true);
             const auto result = application_.Operations(query);
             body = JsonCodec::Operations(result);
@@ -334,16 +349,33 @@ void HttpServerState::Query(const httplib::Request& request, httplib::Response& 
             const auto toText = request.get_param_value("toDay");
             const auto from = JsonCodec::Number(fromText);
             const auto to = JsonCodec::Number(toText);
-            const auto result = application_.Report(from, to);
+            const auto expected = ExpectedRevision(request);
+            const auto result = application_.Report(from, to, expected);
             body = JsonCodec::Report(result);
         } else {
-            const auto result = application_.Reconcile();
+            const auto expected = ExpectedRevision(request);
+            const auto result = application_.Reconcile(expected);
             body = JsonCodec::Reconcile(result);
         }
+        response.set_content(body, "application/json; charset=utf-8");
+    } catch (const StateChanged& error) {
+        const auto revision = error.Revision();
+        const auto body = JsonCodec::StateChanged(revision);
+        response.status = 409;
         response.set_content(body, "application/json; charset=utf-8");
     } catch (const std::invalid_argument& error) {
         const std::string message = error.what();
         Error(response, 400, "invalid_request", message);
     }
+}
+
+std::optional<std::int64_t> HttpServerState::ExpectedRevision(const httplib::Request& request)
+{
+    const bool present = request.has_param("expectedRevision");
+    if (!present) return std::nullopt;
+    const auto text = request.get_param_value("expectedRevision");
+    const auto revision = JsonCodec::Number(text);
+    if (revision < 1) throw std::invalid_argument("Ожидаемая ревизия должна быть положительной.");
+    return revision;
 }
 }

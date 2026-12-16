@@ -36,16 +36,15 @@ void StorageSqlite::Initialize(const GameState& initial, const Operation& openin
     try {
         Schema::Create(*connection_);
         {
-            SqliteStatement point(*connection_, "INSERT INTO shop VALUES(?,?,?,?,?,?,?,?,?)");
+            SqliteStatement point(*connection_, "INSERT INTO shop VALUES(?,?,?,?,?,?,?,?)");
             point.Bind(1, initial.pointId);
             point.Bind(2, initial.cash);
-            point.Bind(3, initial.debt);
-            point.Bind(4, initial.capacity);
-            point.Bind(5, initial.day);
-            point.Bind(6, initial.completedDays);
-            point.Bind(7, initial.revenue);
-            point.Bind(8, initial.revision);
-            point.Bind(9, initial.wallet);
+            point.Bind(3, initial.capacity);
+            point.Bind(4, initial.day);
+            point.Bind(5, initial.completedDays);
+            point.Bind(6, initial.revenue);
+            point.Bind(7, initial.revision);
+            point.Bind(8, initial.wallet);
             point.Done();
         }
         for (const auto& product : initial.products) {
@@ -58,7 +57,7 @@ void StorageSqlite::Initialize(const GameState& initial, const Operation& openin
             insert.Done();
         }
         Append(opening);
-        connection_->Execute("PRAGMA user_version=2");
+        connection_->Execute("PRAGMA user_version=3");
         Commit();
     } catch (...) { Rollback(); throw; }
 }
@@ -71,18 +70,17 @@ void StorageSqlite::Rollback() noexcept { connection_->Rollback(); }
 GameState StorageSqlite::LoadState()
 {
     GameState state;
-    SqliteStatement query(*connection_, "SELECT id,cash,debt,capacity,day,completed_days,revenue,revision,wallet FROM shop WHERE id=1");
+    SqliteStatement query(*connection_, "SELECT id,cash,capacity,day,completed_days,revenue,revision,wallet FROM shop WHERE id=1");
     const bool found = query.Row();
     if (!found) throw std::runtime_error("Сохранение не содержит состояния ларька.");
     state.pointId = query.Integer(0);
     state.cash = query.Integer(1);
-    state.debt = query.Integer(2);
-    state.capacity = query.Integer(3);
-    state.day = query.Integer(4);
-    state.completedDays = query.Integer(5);
-    state.revenue = query.Integer(6);
-    state.revision = query.Integer(7);
-    state.wallet = query.Integer(8);
+    state.capacity = query.Integer(2);
+    state.day = query.Integer(3);
+    state.completedDays = query.Integer(4);
+    state.revenue = query.Integer(5);
+    state.revision = query.Integer(6);
+    state.wallet = query.Integer(7);
     SqliteStatement products(*connection_, "SELECT id,name,purchase_price,retail_price,stock FROM products ORDER BY CASE id WHEN 'bread' THEN 0 WHEN 'milk' THEN 1 ELSE 2 END");
     std::int64_t used = 0;
     while (products.Row()) {
@@ -99,7 +97,7 @@ GameState StorageSqlite::LoadState()
         state.products.push_back(product);
     }
     const auto count = state.products.size();
-    if (count != 3 || used > state.capacity || state.capacity != 100 || state.cash < 0 || state.revenue < 0 || state.debt < 0 || state.wallet < 0 || state.day < 1 || state.completedDays != state.day - 1 || state.revision < 1) {
+    if (count != 3 || used > state.capacity || state.capacity != 100 || state.revenue < 0 || state.wallet < 0 || state.day < 1 || state.completedDays != state.day - 1 || state.revision < 1) {
         throw std::runtime_error("Игровые данные сохранения повреждены или несовместимы.");
     }
     if (state.products[0].id != "bread" || state.products[1].id != "milk" || state.products[2].id != "water") {
@@ -110,15 +108,14 @@ GameState StorageSqlite::LoadState()
 
 void StorageSqlite::SaveState(const GameState& state)
 {
-    SqliteStatement update(*connection_, "UPDATE shop SET cash=?,debt=?,capacity=?,day=?,completed_days=?,revenue=?,revision=?,wallet=? WHERE id=1");
+    SqliteStatement update(*connection_, "UPDATE shop SET cash=?,capacity=?,day=?,completed_days=?,revenue=?,revision=?,wallet=? WHERE id=1");
     update.Bind(1, state.cash);
-    update.Bind(2, state.debt);
-    update.Bind(3, state.capacity);
-    update.Bind(4, state.day);
-    update.Bind(5, state.completedDays);
-    update.Bind(6, state.revenue);
-    update.Bind(7, state.revision);
-    update.Bind(8, state.wallet);
+    update.Bind(2, state.capacity);
+    update.Bind(3, state.day);
+    update.Bind(4, state.completedDays);
+    update.Bind(5, state.revenue);
+    update.Bind(6, state.revision);
+    update.Bind(7, state.wallet);
     update.Done();
     for (const auto& product : state.products) {
         SqliteStatement item(*connection_, "UPDATE products SET stock=?,retail_price=? WHERE id=?");
@@ -131,7 +128,7 @@ void StorageSqlite::SaveState(const GameState& state)
 
 std::int64_t StorageSqlite::Append(const Operation& operation)
 {
-    SqliteStatement insert(*connection_, "INSERT INTO operations(day,point_id,type,source,total,cash_before,cash_after,debt_before,debt_after,reason,wallet_before,wallet_after,command_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    SqliteStatement insert(*connection_, "INSERT INTO operations(day,point_id,type,source,total,cash_before,cash_after,debt_before,debt_after,reason,wallet_before,wallet_after,command_id,model_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     insert.Bind(1, operation.day);
     insert.Bind(2, operation.pointId);
     const auto type = static_cast<std::int64_t>(operation.type);
@@ -146,6 +143,7 @@ std::int64_t StorageSqlite::Append(const Operation& operation)
     insert.Bind(11, operation.walletBefore);
     insert.Bind(12, operation.walletAfter);
     insert.Bind(13, operation.commandId);
+    insert.Bind(14, operation.modelVersion);
     insert.Done();
     auto* handle = connection_->Handle();
     const auto id = sqlite3_last_insert_rowid(handle);

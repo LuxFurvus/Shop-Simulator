@@ -1,5 +1,7 @@
 import { ApiClient } from "/assets/api.js";
 import { AccountingUi } from "/assets/accounting.js";
+import { MoneyFormatter } from "/assets/money.js";
+import { OperationView } from "/assets/operation_view.js";
 
 class UiController {
   #api;
@@ -10,6 +12,9 @@ class UiController {
   #refreshing = false;
   #lifecycle = "running";
   #lastAnimated = 0n;
+  #resyncBudget = 1;
+  #resyncRequested = false;
+  #syncTimer = null;
 
   #element(id) {
     return document.getElementById(id);
@@ -25,16 +30,6 @@ class UiController {
   #text(id, text) {
     const element = this.#element(id);
     element.textContent = text;
-  }
-
-  #money(value) {
-    const amount = BigInt(value);
-    const whole = amount / 100n;
-    const fraction = amount % 100n;
-    const wholeText = whole.toLocaleString("ru-RU");
-    const fractionText = String(fraction);
-    const padded = fractionText.padStart(2, "0");
-    return `${wholeText},${padded} ₽`;
   }
 
   #notice(message, tone) {
@@ -119,8 +114,8 @@ class UiController {
       const unit = this.#make("small", "", "ед.");
       stock.append(unit);
       const prices = this.#make("div", "prices", "");
-      const purchase = this.#money(product.purchasePrice);
-      const retail = this.#money(product.retailPrice);
+      const purchase = MoneyFormatter.Amount(product.purchasePrice);
+      const retail = MoneyFormatter.Amount(product.retailPrice);
       const purchaseLine = this.#make("div", "", `Закупка ${purchase}`);
       const retailLine = this.#make("div", "", `Продажа ${retail}`);
       prices.append(purchaseLine, retailLine);
@@ -157,7 +152,7 @@ class UiController {
       for (const product of this.#state.products) {
         if (product.id !== select.value) continue;
         const amount = kind === "supply" ? product.purchasePrice : product.retailPrice;
-        const formatted = this.#money(amount);
+        const formatted = MoneyFormatter.Amount(amount);
         const label = kind === "supply" ? "Закупочная цена" : "Розничная цена";
         this.#text(`${kind}-price`, `${label}: ${formatted} за единицу`);
       }
@@ -168,12 +163,17 @@ class UiController {
     const revision = BigInt(state.revision);
     if (this.#state !== null) {
       const previous = BigInt(this.#state.revision);
-      if (revision < previous) return;
+      if (revision < previous) return false;
     }
     this.#state = state;
-    const cash = this.#money(state.cash);
-    const revenue = this.#money(state.revenue);
+    const cash = MoneyFormatter.Amount(state.cash);
+    const revenue = MoneyFormatter.Amount(state.revenue);
     this.#text("cash", cash);
+    const negative = BigInt(state.cash) < 0n;
+    const cashElement = this.#element("cash");
+    cashElement.classList.toggle("danger-text", negative);
+    const cashCaption = negative ? "Отрицательный остаток кассы означает задолженность" : "Обновляется после сохранения";
+    this.#text("cash-caption", cashCaption);
     this.#text("revenue", revenue);
     this.#text("capacity", `${state.used} / ${state.capacity} ед.`);
     this.#text("day", `День ${state.day}`);
@@ -199,12 +199,13 @@ class UiController {
     }
     this.#accounting.updateState(state);
     this.#controls();
+    return true;
   }
 
   #renderOperations(operations) {
     const table = this.#element("operations");
     table.replaceChildren();
-    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", debt_payment: "Оплата долга", day_closed: "День завершён" };
+    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня" };
     for (const operation of operations) {
       const row = this.#make("tr", "", "");
       const number = this.#make("td", "", `№ ${operation.id}`);
@@ -221,19 +222,26 @@ class UiController {
         kindCell.append(reason);
       }
       const product = this.#make("td", "", operation.productName || "—");
-      if (operation.quantity > 0) {
-        const price = this.#money(operation.price);
-        const detail = this.#make("span", "operation-sub", `${operation.quantity} ед. × ${price}`);
+      const description = OperationView.Details(operation);
+      if (description) {
+        const detail = this.#make("span", "operation-sub", description);
         product.append(detail);
       }
-      const totalText = this.#money(operation.total);
-      const total = this.#make("td", "", totalText);
-      const before = this.#money(operation.cashBefore);
-      const after = this.#money(operation.cashAfter);
+      const movements = [];
+      for (const field of ["cashDelta", "walletDelta"]) {
+        const formatted = MoneyFormatter.Change(operation[field]);
+        const cell = this.#make("td", "money-movement", formatted);
+        movements.push(cell);
+      }
+      const before = MoneyFormatter.Amount(operation.cashBefore);
+      const after = MoneyFormatter.Amount(operation.cashAfter);
       const cash = this.#make("td", "", `${before} → ${after}`);
-      const stockText = operation.quantity > 0 ? `${operation.stockBefore} → ${operation.stockAfter}` : "—";
-      const stock = this.#make("td", "", stockText);
-      row.append(number, kindCell, product, total, cash, stock);
+      const action = this.#make("td", "", "");
+      const button = this.#make("button", "button quiet", "Открыть");
+      button.type = "button";
+      button.addEventListener("click", () => this.#accounting.showJournal(operation.id));
+      action.append(button);
+      row.append(number, kindCell, product, ...movements, cash, action);
       table.append(row);
     }
     if (operations.length > 0) {
@@ -274,22 +282,65 @@ class UiController {
     }
   }
 
-  async #refresh() {
+  #applySnapshot(state, operations) {
+    const applied = this.#renderState(state);
+    if (!applied) return false;
+    this.#renderOperations(operations);
+    return true;
+  }
+
+  #newSyncCycle() {
+    this.#resyncBudget = 1;
+    this.#resyncRequested = false;
+    if (this.#syncTimer !== null) clearTimeout(this.#syncTimer);
+    this.#syncTimer = null;
+  }
+
+  #requestResync() {
+    if (this.#lifecycle !== "running") return false;
+    if (this.#resyncRequested) return true;
+    if (this.#resyncBudget === 0) {
+      this.#notice("Состояние снова изменилось в другой вкладке. Нажмите «Обновить состояние».", "error");
+      return false;
+    }
+    --this.#resyncBudget;
+    this.#resyncRequested = true;
+    this.#drainResync();
+    return true;
+  }
+
+  #drainResync() {
+    if (!this.#resyncRequested || this.#syncTimer !== null || this.#busy || this.#refreshing || this.#lifecycle !== "running") return;
+    this.#syncTimer = setTimeout(() => {
+      this.#syncTimer = null;
+      if (this.#busy || this.#refreshing || this.#lifecycle !== "running") return;
+      this.#resyncRequested = false;
+      this.#refresh(false);
+    }, 0);
+  }
+
+  async #refresh(allowRetry) {
     if (this.#refreshing || this.#busy || this.#lifecycle !== "running") return;
+    if (allowRetry) this.#newSyncCycle();
     this.#refreshing = true;
+    this.#accounting.beginRefresh();
     this.#controls();
     try {
       const state = await this.#api.state();
       if (this.#busy || this.#lifecycle !== "running") return;
-      this.#renderState(state);
-      this.#renderOperations(state.operations);
+      const applied = this.#applySnapshot(state, state.journalEntries);
+      if (!applied) return;
       const message = this.#pending === null ? "Сохранение загружено. Все подтверждённые действия записаны в базу." : "Остался запрос без подтверждения. Нажмите «Повторить тот же запрос», чтобы безопасно уточнить его результат.";
       this.#notice(message, this.#pending === null ? "neutral" : "error");
     } catch (error) {
-      if (!this.#busy && this.#lifecycle === "running") this.#notice(error.message, "error");
+      if (!this.#busy && this.#lifecycle === "running") {
+        this.#notice(error.message, "error");
+        if (this.#state !== null) this.#accounting.updateState(this.#state);
+      }
     } finally {
       this.#refreshing = false;
       this.#controls();
+      this.#drainResync();
     }
   }
 
@@ -312,7 +363,9 @@ class UiController {
 
   async #sendPending() {
     if (this.#pending === null || this.#busy || this.#lifecycle !== "running" || this.#refreshing) return;
+    this.#newSyncCycle();
     this.#busy = true;
+    this.#accounting.beginRefresh();
     this.#controls();
     this.#notice("Проверяем действие и сохраняем результат…", "neutral");
     const pending = this.#pending;
@@ -322,11 +375,10 @@ class UiController {
       const animate = operationId > this.#lastAnimated;
       this.#pending = null;
       this.#savePending();
-      this.#renderState(response.state);
-      this.#renderOperations(response.operations);
+      const applied = this.#applySnapshot(response.state, response.journalEntries);
       this.#notice(response.message, response.accepted ? "success" : "error");
       const trade = pending.path === "/api/supply" || pending.path === "/api/sale";
-      if (animate && trade) {
+      if (applied && animate && trade) {
         const scene = this.#element("scene");
         const kind = pending.path === "/api/supply" ? "supply" : "sale";
         scene.dataset.event = response.accepted ? kind : "unfulfilled";
@@ -338,9 +390,11 @@ class UiController {
         this.#savePending();
       }
       this.#notice(error.message, "error");
+      if (this.#state !== null) this.#accounting.updateState(this.#state);
     } finally {
       this.#busy = false;
       this.#controls();
+      this.#drainResync();
     }
   }
 
@@ -348,6 +402,7 @@ class UiController {
     if (this.#busy || this.#lifecycle === "closing" || this.#lifecycle === "closed") return;
     this.#busy = true;
     this.#lifecycle = "closing";
+    this.#newSyncCycle();
     this.#showExitState();
     try {
       await this.#api.exit();
@@ -372,7 +427,7 @@ class UiController {
   constructor() {
     const meta = document.querySelector('meta[name="session-token"]');
     this.#api = new ApiClient(meta.content);
-    this.#accounting = new AccountingUi(this.#api, (path, command) => this.#queue(path, command));
+    this.#accounting = new AccountingUi(this.#api, (path, command) => this.#queue(path, command), () => this.#requestResync());
   }
 
 
@@ -388,19 +443,19 @@ class UiController {
     const retry = this.#element("retry");
     retry.addEventListener("click", () => this.#sendPending());
     const refresh = this.#element("refresh");
-    refresh.addEventListener("click", () => this.#refresh());
+    refresh.addEventListener("click", () => this.#refresh(true));
     const exit = this.#element("exit");
     exit.addEventListener("click", () => this.#exit());
     const retryExit = this.#element("retry-exit");
     retryExit.addEventListener("click", () => this.#exit());
-    window.addEventListener("focus", () => this.#refresh());
+    window.addEventListener("focus", () => this.#refresh(true));
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) this.#refresh();
+      if (!document.hidden) this.#refresh(true);
     });
     const scene = this.#element("scene");
     scene.addEventListener("animationend", () => { delete scene.dataset.event; });
     this.#restorePending();
-    this.#refresh();
+    this.#refresh(true);
   }
 
   static Boot() {

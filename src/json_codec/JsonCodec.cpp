@@ -15,6 +15,8 @@ public:
 class JsonBuilder {
 public:
     static std::string OperationName(OperationType type);
+    static nlohmann::json JournalValue(const JournalEntry& entry);
+    static nlohmann::json JournalEntries(const std::vector<JournalEntry>& entries);
     static nlohmann::json ProductValue(const Product& product);
     static nlohmann::json State(const GameState& state);
     static nlohmann::json OperationValue(const Operation& operation);
@@ -113,7 +115,6 @@ nlohmann::json JsonBuilder::State(const GameState& state)
     nlohmann::json result;
     result["pointId"] = state.pointId;
     result["cash"] = std::to_string(state.cash);
-    result["debt"] = std::to_string(state.debt);
     result["wallet"] = std::to_string(state.wallet);
     result["revenue"] = std::to_string(state.revenue);
     result["revision"] = std::to_string(state.revision);
@@ -144,6 +145,7 @@ nlohmann::json JsonBuilder::State(const GameState& state)
 nlohmann::json JsonBuilder::OperationValue(const Operation& operation)
 {
     nlohmann::json item;
+    item["modelVersion"] = operation.modelVersion;
     item["id"] = std::to_string(operation.id);
     item["order"] = std::to_string(operation.id);
     item["day"] = operation.day;
@@ -156,6 +158,10 @@ nlohmann::json JsonBuilder::OperationValue(const Operation& operation)
     item["quantity"] = operation.quantity;
     item["price"] = std::to_string(operation.price);
     item["total"] = std::to_string(operation.total);
+    item["cashDelta"] = std::to_string(operation.cashDelta);
+    item["debtDelta"] = std::to_string(operation.debtDelta);
+    item["walletDelta"] = std::to_string(operation.walletDelta);
+    item["nextDay"] = operation.nextDay;
     item["cashBefore"] = std::to_string(operation.cashBefore);
     item["cashAfter"] = std::to_string(operation.cashAfter);
     item["stockBefore"] = operation.stockBefore;
@@ -226,6 +232,7 @@ std::string JsonCodec::State(const StateSnapshot& snapshot)
 {
     auto json = JsonBuilder::State(snapshot.state);
     json["operations"] = JsonBuilder::Operations(snapshot.operations);
+    json["journalEntries"] = JsonBuilder::JournalEntries(snapshot.journalEntries);
     return json.dump();
 }
 
@@ -250,6 +257,7 @@ std::string JsonCodec::Command(const CommandResponse& response)
     result["operationIds"] = ids;
     result["state"] = JsonBuilder::State(response.state);
     result["operations"] = JsonBuilder::Operations(response.operations);
+    result["journalEntries"] = JsonBuilder::JournalEntries(response.journalEntries);
     return result.dump();
 }
 
@@ -300,13 +308,13 @@ std::string JsonCodec::OperationDetails(const Operation& operation)
 std::string JsonCodec::Report(const FinancialReport& report)
 {
     nlohmann::json json;
+    json["revision"] = std::to_string(report.revision);
     json["fromDay"] = report.fromDay;
     json["toDay"] = report.toDay;
     json["incomplete"] = report.incomplete;
     json["revenue"] = std::to_string(report.revenue);
     json["purchases"] = std::to_string(report.purchases);
-    json["rentAccrued"] = std::to_string(report.rentAccrued);
-    json["rentPaid"] = std::to_string(report.rentPaid);
+    json["rent"] = std::to_string(report.rent);
     json["expansion"] = std::to_string(report.expansion);
     json["withdrawals"] = std::to_string(report.withdrawals);
     json["result"] = std::to_string(report.result);
@@ -323,6 +331,8 @@ nlohmann::json JsonBuilder::Differences(const std::vector<Discrepancy>& differen
     for (const auto& difference : differences) {
         nlohmann::json item;
         item["indicator"] = difference.indicator;
+        item["message"] = difference.message;
+        item["hasValues"] = difference.hasValues;
         item["productId"] = difference.productId;
         item["pointId"] = 1;
         item["operationId"] = std::to_string(difference.operationId);
@@ -337,9 +347,60 @@ std::string JsonCodec::Reconcile(const Reconciliation& result)
 {
     nlohmann::json json;
     json["matched"] = result.matched;
+    json["complete"] = result.complete;
     json["revision"] = std::to_string(result.revision);
     json["operations"] = result.operations;
     json["discrepancies"] = JsonBuilder::Differences(result.discrepancies);
+    return json.dump();
+}
+
+std::string JsonCodec::StateChanged(std::int64_t revision)
+{
+    nlohmann::json json;
+    json["code"] = "state_changed";
+    json["message"] = "Состояние изменилось в другой вкладке. Обновите данные.";
+    json["revision"] = std::to_string(revision);
+    return json.dump();
+}
+}
+
+namespace shop {
+nlohmann::json JsonBuilder::JournalValue(const JournalEntry& entry)
+{
+    auto item = OperationValue(entry.operation);
+    item.erase("debtBefore");
+    item.erase("debtAfter");
+    item.erase("debtDelta");
+    auto ids = nlohmann::json::array();
+    for (const auto id : entry.operationIds) {
+        const auto text = std::to_string(id);
+        ids.push_back(text);
+    }
+    item["operationIds"] = ids;
+    item["sourceOperations"] = Operations(entry.sourceOperations);
+    return item;
+}
+
+nlohmann::json JsonBuilder::JournalEntries(const std::vector<JournalEntry>& entries)
+{
+    auto items = nlohmann::json::array();
+    for (const auto& entry : entries) {
+        const auto item = JournalValue(entry);
+        items.push_back(item);
+    }
+    return items;
+}
+
+std::string JsonCodec::Journal(const JournalPage& page)
+{
+    auto json = JsonBuilder::Page(page.page, page.total, page.pages, page.revision);
+    json["items"] = JsonBuilder::JournalEntries(page.items);
+    return json.dump();
+}
+
+std::string JsonCodec::JournalDetails(const JournalEntry& entry)
+{
+    const auto json = JsonBuilder::JournalValue(entry);
     return json.dump();
 }
 }

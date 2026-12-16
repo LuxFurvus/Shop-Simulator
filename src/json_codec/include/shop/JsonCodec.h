@@ -17,7 +17,10 @@ public:
     static std::string Products(const ProductPage& page);
     static std::string Operations(const OperationPage& page);
     static std::string OperationDetails(const Operation& operation);
+    static std::string Journal(const JournalPage& page);
+    static std::string JournalDetails(const JournalEntry& entry);
     static std::string Report(const FinancialReport& report);
     static std::string Reconcile(const Reconciliation& result);
+    static std::string StateChanged(std::int64_t revision);
 };
 }

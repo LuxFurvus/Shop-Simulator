@@ -19,6 +19,7 @@ FinancialReport Reporting::Start(std::int64_t fromDay, std::int64_t toDay, const
         throw std::invalid_argument("Выберите диапазон от первого до текущего игрового дня включительно.");
     }
     FinancialReport report;
+    report.revision = current.revision;
     report.fromDay = fromDay;
     report.toDay = toDay;
     report.incomplete = toDay == current.day;
@@ -35,8 +36,7 @@ void Reporting::Accumulate(FinancialReport& report, const Operation& operation, 
     switch (operation.type) {
     case OperationType::Sale: report.revenue = Add(report.revenue, operation.total); break;
     case OperationType::Supply: report.purchases = Add(report.purchases, operation.total); break;
-    case OperationType::RentAccrued: report.rentAccrued = Add(report.rentAccrued, operation.total); break;
-    case OperationType::DebtPayment: report.rentPaid = Add(report.rentPaid, operation.total); break;
+    case OperationType::RentAccrued: report.rent = Add(report.rent, operation.total); break;
     case OperationType::Withdrawal: report.withdrawals = Add(report.withdrawals, operation.total); break;
     default: break;
     }
@@ -45,7 +45,7 @@ void Reporting::Accumulate(FinancialReport& report, const Operation& operation, 
 void Reporting::Finish(FinancialReport& report)
 {
     auto result = Add(report.revenue, -report.purchases);
-    result = Add(result, -report.rentPaid);
+    result = Add(result, -report.rent);
     report.result = Add(result, -report.expansion);
 }
 
@@ -54,6 +54,7 @@ void Reporting::Compare(Reconciliation& result, const std::string& indicator, co
     if (expected == actual) return;
     Discrepancy difference;
     difference.indicator = indicator;
+    difference.message = "Сохранённое значение отличается от восстановленного по журналу.";
     difference.productId = productId;
     difference.expected = expected;
     difference.actual = actual;
@@ -66,10 +67,11 @@ Reconciliation Reporting::Reconcile(const ReplayState& replay, const GameState& 
     result.revision = current.revision;
     result.operations = operations;
     result.discrepancies = replay.discrepancies;
+    result.complete = replay.complete;
+    if (!result.complete) return result;
     const auto& expected = replay.state;
     Compare(result, "cash", "", expected.cash, current.cash);
     Compare(result, "wallet", "", expected.wallet, current.wallet);
-    Compare(result, "debt", "", expected.debt, current.debt);
     Compare(result, "revenue", "", expected.revenue, current.revenue);
     Compare(result, "day", "", expected.day, current.day);
     Compare(result, "completed_days", "", expected.completedDays, current.completedDays);

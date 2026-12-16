@@ -4,12 +4,15 @@
 namespace shop {
 std::string TradeRules::Money(std::int64_t value)
 {
-    const auto rubles = value / 100;
-    const auto kopecks = value % 100;
+    const auto quotient = value / 100;
+    const auto remainder = value % 100;
+    const auto rubles = quotient < 0 ? -quotient : quotient;
+    const auto kopecks = remainder < 0 ? -remainder : remainder;
+    const std::string sign = value < 0 ? "−" : "";
     const auto rubleText = std::to_string(rubles);
     const auto kopeckText = std::to_string(kopecks);
     const auto padding = kopecks < 10 ? "0" : "";
-    return rubleText + "," + padding + kopeckText + " ₽";
+    return sign + rubleText + "," + padding + kopeckText + " ₽";
 }
 
 TradeDecision TradeRules::Evaluate(const GameState& state, const TradeCommand& command)
@@ -69,7 +72,7 @@ TradeDecision TradeRules::Evaluate(const GameState& state, const TradeCommand& c
         ++decision.state.revision;
         return decision;
     }
-    if (!supply && (total > maximum - state.cash || total > maximum - state.revenue)) {
+    if (!supply && (state.cash > maximum - total || total > maximum - state.revenue)) {
         decision.code = "overflow";
         decision.message = "Продажа превышает допустимый размер кассы или выручки.";
         return decision;
@@ -130,24 +133,21 @@ TradeDecision TradeRules::EndDay(const GameState& state, const EndDayCommand& co
         return decision;
     }
     const auto maximum = (std::numeric_limits<std::int64_t>::max)();
-    if (state.debt > maximum - 5000 || state.day == maximum || state.completedDays == maximum || state.revision == maximum) {
+    const auto minimum = (std::numeric_limits<std::int64_t>::min)();
+    if (state.cash < minimum + 5000 || state.day == maximum || state.completedDays == maximum || state.revision == maximum) {
         decision.code = "overflow";
         decision.message = "Завершение дня превышает допустимые числовые пределы.";
         return decision;
     }
-    decision.state.debt += 5000;
-    const auto payment = state.cash < decision.state.debt ? state.cash : decision.state.debt;
-    decision.state.cash -= payment;
-    decision.state.debt -= payment;
+    decision.state.cash -= 5000;
     ++decision.state.day;
     ++decision.state.completedDays;
     ++decision.state.revision;
     decision.accepted = true;
     decision.recordEvent = true;
     decision.code = "ok";
-    const auto paid = Money(payment);
-    const auto debt = Money(decision.state.debt);
-    decision.message = "День завершён. Начислена аренда 50,00 ₽; оплачено " + paid + "; долг " + debt + ".";
+    const auto cash = Money(decision.state.cash);
+    decision.message = "День завершён. Списана аренда 50,00 ₽; касса " + cash + ".";
     return decision;
 }
 }

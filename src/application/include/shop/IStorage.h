@@ -16,6 +16,8 @@ public:
     virtual std::vector<Operation> RecentOperations(int limit) = 0;
     virtual std::optional<StoredCommand> FindCommand(const std::string& id) = 0;
     virtual void SaveCommand(const StoredCommand& command) = 0;
+    virtual JournalPage Journal(const TableQuery& query) = 0;
+    virtual std::optional<JournalEntry> FindJournalEntry(std::int64_t id) = 0;
     virtual ProductPage Products(const TableQuery& query) = 0;
     virtual OperationPage Operations(const TableQuery& query) = 0;
     virtual std::optional<Operation> FindOperation(std::int64_t id) = 0;

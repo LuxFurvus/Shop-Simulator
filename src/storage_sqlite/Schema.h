@@ -4,6 +4,9 @@
 namespace shop {
 class Schema {
 private:
+    static void CreateLegacy(SqliteConnection& connection);
+    static void UpgradeCash(SqliteConnection& connection);
+    static void MigrateCash(SqliteConnection& connection, const std::filesystem::path& path);
     static void Migrate(SqliteConnection& connection, const std::filesystem::path& path);
     static void CheckForeignKeys(SqliteConnection& connection);
 public:

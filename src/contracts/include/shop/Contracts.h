@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,6 @@ struct DevelopmentPreview {
 struct GameState {
     std::int64_t pointId = 1;
     std::int64_t cash = 0;
-    std::int64_t debt = 0;
     std::int64_t wallet = 0;
     std::int64_t capacity = 100;
     std::int64_t day = 1;
@@ -57,6 +57,7 @@ struct Command {
 };
 
 struct Operation {
+    int modelVersion = 3;
     std::int64_t id = 0;
     std::int64_t day = 1;
     std::int64_t pointId = 1;
@@ -72,13 +73,36 @@ struct Operation {
     std::int64_t cashAfter = 0;
     std::int64_t stockBefore = 0;
     std::int64_t stockAfter = 0;
+    // Original version-2 balances for immutable historical events only.
     std::int64_t debtBefore = 0;
     std::int64_t debtAfter = 0;
     std::int64_t walletBefore = 0;
     std::int64_t walletAfter = 0;
     std::int64_t priceBefore = 0;
     std::int64_t priceAfter = 0;
+    std::int64_t cashDelta = 0;
+    std::int64_t debtDelta = 0;
+    std::int64_t walletDelta = 0;
+    std::int64_t nextDay = 0;
+    bool hasProductLine = false;
+    bool hasPriceChange = false;
+    std::string priceProductId;
     std::string reason;
+};
+
+// Presentation of one action; raw events remain available for audit.
+struct JournalEntry {
+    Operation operation;
+    std::vector<std::int64_t> operationIds;
+    std::vector<Operation> sourceOperations;
+};
+
+struct JournalPage {
+    std::vector<JournalEntry> items;
+    std::int64_t page = 1;
+    std::int64_t total = 0;
+    std::int64_t pages = 0;
+    std::int64_t revision = 0;
 };
 
 struct TradeDecision {
@@ -108,11 +132,13 @@ struct CommandResponse {
     CommandResult result;
     GameState state;
     std::vector<Operation> operations;
+    std::vector<JournalEntry> journalEntries;
 };
 
 struct StateSnapshot {
     GameState state;
     std::vector<Operation> operations;
+    std::vector<JournalEntry> journalEntries;
 };
 
 struct TableQuery {
@@ -127,6 +153,7 @@ struct TableQuery {
     std::int64_t toDay = 0;
     std::int64_t pointId = 0;
     int type = -1;
+    std::optional<std::int64_t> expectedRevision;
 };
 
 struct ProductPage {
@@ -147,6 +174,8 @@ struct OperationPage {
 
 struct Discrepancy {
     std::string indicator;
+    std::string message;
+    bool hasValues = true;
     std::string productId;
     std::int64_t operationId = 0;
     std::int64_t expected = 0;
@@ -154,7 +183,11 @@ struct Discrepancy {
 };
 
 struct ReplayState {
+    // Compatibility cursor, never a balance in current GameState.
+    std::int64_t legacyDebt = 0;
+    int modelVersion = 2;
     GameState state;
+    bool complete = true;
     bool openingSeen = false;
     bool rentAccrued = false;
     bool debtPaid = false;
@@ -164,13 +197,13 @@ struct ReplayState {
 };
 
 struct FinancialReport {
+    std::int64_t revision = 0;
     std::int64_t fromDay = 1;
     std::int64_t toDay = 1;
     bool incomplete = false;
     std::int64_t revenue = 0;
     std::int64_t purchases = 0;
-    std::int64_t rentAccrued = 0;
-    std::int64_t rentPaid = 0;
+    std::int64_t rent = 0;
     std::int64_t expansion = 0;
     std::int64_t withdrawals = 0;
     std::int64_t result = 0;
@@ -180,6 +213,7 @@ struct FinancialReport {
 
 struct Reconciliation {
     bool matched = false;
+    bool complete = true;
     std::int64_t revision = 0;
     std::int64_t operations = 0;
     std::vector<Discrepancy> discrepancies;

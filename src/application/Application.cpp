@@ -3,6 +3,7 @@
 #include <shop/TradeRules.h>
 #include <shop/Catalog.h>
 #include <shop/Reporting.h>
+#include <shop/StateChanged.h>
 #include <stdexcept>
 
 namespace shop {
@@ -24,7 +25,9 @@ StateSnapshot Application::State()
     const StorageReadScope read(storage_);
     StateSnapshot snapshot;
     snapshot.state = storage_.LoadState();
+    snapshot.journalEntries = RecentJournal();
     snapshot.operations = storage_.RecentOperations(20);
+    AddEffects(snapshot.operations);
     AddDevelopmentPreview(snapshot.state);
     return snapshot;
 }
@@ -33,7 +36,9 @@ std::vector<Operation> Application::Operations()
 {
     const std::lock_guard lock(mutex_);
     const StorageReadScope read(storage_);
-    return storage_.RecentOperations(20);
+    auto operations = storage_.RecentOperations(20);
+    AddEffects(operations);
+    return operations;
 }
 
 CommandResponse Application::ExecuteLocked(const Command& command)
@@ -69,7 +74,9 @@ CommandResponse Application::ExecuteLocked(const Command& command)
         stored.result = response.result;
         storage_.SaveCommand(stored);
     }
+    response.journalEntries = RecentJournal();
     response.operations = storage_.RecentOperations(20);
+    AddEffects(response.operations);
     AddDevelopmentPreview(response.state);
     return response;
 }
@@ -86,7 +93,7 @@ void Application::AddDevelopmentPreview(GameState& state)
     store.requirements.push_back("Завершённые дни: " + days + " / 3");
     store.requirements.push_back("Выручка: " + revenue + " / 5 000 ₽");
     store.requirements.push_back("Без задолженности · стоимость перехода 2 000 ₽");
-    if (state.debt > 0) store.requirements.push_back("Расширение заблокировано: есть задолженность по аренде.");
+    if (state.cash < 0) store.requirements.push_back("Расширение заблокировано: есть задолженность по аренде.");
     DevelopmentPreview network;
     network.title = "Торговая сеть";
     network.description = "До 3 точек · 10 товаров · отдельные кассы и склады. Расширение появится в Шаге 4.";
@@ -94,7 +101,7 @@ void Application::AddDevelopmentPreview(GameState& state)
     network.requirements.push_back("Общая выручка: " + revenue + " / 15 000 ₽");
     network.requirements.push_back("Без задолженности · новая точка 5 000 ₽ + перевод 1 000 ₽ из существующей кассы");
     network.requirements.push_back("Для открытия нужно 6 000 ₽ в кассе источника; новые точки имеют параметры магазина");
-    if (state.debt > 0) network.requirements.push_back("Расширение заблокировано: есть задолженность по аренде.");
+    if (state.cash < 0) network.requirements.push_back("Расширение заблокировано: есть задолженность по аренде.");
     state.development.push_back(store);
     state.development.push_back(network);
 }
@@ -200,6 +207,8 @@ ProductPage Application::Products(const TableQuery& query)
 {
     const std::lock_guard lock(mutex_);
     const StorageReadScope read(storage_);
+    const auto state = storage_.LoadState();
+    CheckRevision(state, query.expectedRevision);
     return storage_.Products(query);
 }
 
@@ -207,21 +216,28 @@ OperationPage Application::Operations(const TableQuery& query)
 {
     const std::lock_guard lock(mutex_);
     const StorageReadScope read(storage_);
-    return storage_.Operations(query);
+    const auto state = storage_.LoadState();
+    CheckRevision(state, query.expectedRevision);
+    auto page = storage_.Operations(query);
+    AddEffects(page.items);
+    return page;
 }
 
 std::optional<Operation> Application::OperationDetails(std::int64_t id)
 {
     const std::lock_guard lock(mutex_);
     const StorageReadScope read(storage_);
-    return storage_.FindOperation(id);
+    auto operation = storage_.FindOperation(id);
+    if (operation) Ledger::AddEffects(*operation);
+    return operation;
 }
 
-FinancialReport Application::Report(std::int64_t fromDay, std::int64_t toDay)
+FinancialReport Application::Report(std::int64_t fromDay, std::int64_t toDay, const std::optional<std::int64_t>& expectedRevision)
 {
     const std::lock_guard lock(mutex_);
     const StorageReadScope read(storage_);
     const auto current = storage_.LoadState();
+    CheckRevision(current, expectedRevision);
     const auto initial = Catalog::InitialState();
     auto report = Reporting::Start(fromDay, toDay, current, initial);
     auto replay = Ledger::StartReplay(initial);
@@ -232,9 +248,11 @@ FinancialReport Application::Report(std::int64_t fromDay, std::int64_t toDay)
         if (empty) break;
         for (const auto& operation : batch) {
             Ledger::Replay(replay, operation);
-            Reporting::Accumulate(report, operation, replay.state);
+            if (replay.complete) Reporting::Accumulate(report, operation, replay.state);
             cursor = operation.id;
+            if (!replay.complete) break;
         }
+        if (!replay.complete) break;
     }
     const auto checked = Reporting::Reconcile(replay, current, 0);
     if (!checked.matched) {
@@ -244,11 +262,12 @@ FinancialReport Application::Report(std::int64_t fromDay, std::int64_t toDay)
     return report;
 }
 
-Reconciliation Application::Reconcile()
+Reconciliation Application::Reconcile(const std::optional<std::int64_t>& expectedRevision)
 {
     const std::lock_guard lock(mutex_);
     const StorageReadScope read(storage_);
     const auto current = storage_.LoadState();
+    CheckRevision(current, expectedRevision);
     const auto initial = Catalog::InitialState();
     auto replay = Ledger::StartReplay(initial);
     std::int64_t cursor = 0;
@@ -261,8 +280,61 @@ Reconciliation Application::Reconcile()
             Ledger::Replay(replay, operation);
             cursor = operation.id;
             ++count;
+            if (!replay.complete) break;
         }
+        if (!replay.complete) break;
     }
     return Reporting::Reconcile(replay, current, count);
+}
+}
+
+namespace shop {
+void Application::CheckRevision(const GameState& state, const std::optional<std::int64_t>& expected)
+{
+    if (expected && *expected != state.revision) throw StateChanged(state.revision);
+}
+
+void Application::AddEffects(std::vector<Operation>& operations)
+{
+    for (auto& operation : operations) Ledger::AddEffects(operation);
+}
+}
+
+namespace shop {
+void Application::AddJournalEffects(JournalEntry& entry)
+{
+    Ledger::AddEffects(entry.operation);
+    AddEffects(entry.sourceOperations);
+}
+
+std::vector<JournalEntry> Application::RecentJournal()
+{
+    TableQuery query;
+    query.descending = true;
+    auto page = storage_.Journal(query);
+    const auto size = page.items.size();
+    if (size > 20) page.items.resize(20);
+    for (auto& entry : page.items) AddJournalEffects(entry);
+    return page.items;
+}
+
+JournalPage Application::Journal(const TableQuery& query)
+{
+    const std::lock_guard lock(mutex_);
+    const StorageReadScope read(storage_);
+    const auto state = storage_.LoadState();
+    CheckRevision(state, query.expectedRevision);
+    auto page = storage_.Journal(query);
+    for (auto& entry : page.items) AddJournalEffects(entry);
+    return page;
+}
+
+std::optional<JournalEntry> Application::JournalDetails(std::int64_t id)
+{
+    const std::lock_guard lock(mutex_);
+    const StorageReadScope read(storage_);
+    auto entry = storage_.FindJournalEntry(id);
+    if (entry) AddJournalEffects(*entry);
+    return entry;
 }
 }
