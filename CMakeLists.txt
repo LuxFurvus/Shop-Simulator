@@ -1,0 +1,83 @@
+cmake_minimum_required(VERSION 3.25)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+    message(FATAL_ERROR "Use an out-of-source build: cmake -S . -B build/debug -G Ninja")
+endif()
+
+if(NOT CMAKE_HOST_WIN32)
+    message(FATAL_ERROR "ShopSimulator requires a Windows host with MSVC and Windows SDK. See README.md.")
+endif()
+
+# Set before project() so compiler checks and all subsequent targets use the same CRT.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+project(ShopSimulator VERSION 0.1.0 LANGUAGES C CXX)
+
+if(NOT WIN32 OR NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    message(FATAL_ERROR "Select Microsoft Visual C++ for both C and C++. Install Desktop development with C++ and Windows SDK in Visual Studio Installer. See README.md.")
+endif()
+
+string(TOLOWER "${CMAKE_C_COMPILER_ARCHITECTURE_ID}" SHOP_SIMULATOR_C_ARCHITECTURE)
+string(TOLOWER "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" SHOP_SIMULATOR_CXX_ARCHITECTURE)
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT SHOP_SIMULATOR_C_ARCHITECTURE STREQUAL "x64" OR NOT SHOP_SIMULATOR_CXX_ARCHITECTURE STREQUAL "x64")
+    message(FATAL_ERROR "Only Windows x64 is supported. Select an x64 MSVC toolchain in Rider or open Developer PowerShell with the x64 target architecture. See README.md.")
+endif()
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Validate SDK import libraries without adding our own compile/run probes.
+foreach(SHOP_SIMULATOR_SDK_LIBRARY IN ITEMS ws2_32 crypt32 shell32)
+    find_library(SHOP_SIMULATOR_${SHOP_SIMULATOR_SDK_LIBRARY}_LIBRARY
+        NAMES "${SHOP_SIMULATOR_SDK_LIBRARY}"
+        HINTS ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES} ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES} ENV LIB
+    )
+    if(NOT SHOP_SIMULATOR_${SHOP_SIMULATOR_SDK_LIBRARY}_LIBRARY)
+        message(FATAL_ERROR "Windows SDK library ${SHOP_SIMULATOR_SDK_LIBRARY}.lib is missing. Install Windows 10/11 SDK and select an x64 MSVC environment. See README.md.")
+    endif()
+endforeach()
+
+find_package(Threads REQUIRED)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake")
+
+# Define only the targets we use; upstream projects, examples, tests and installs
+# are deliberately not added. Header-only httplib enables no TLS/compression macros.
+add_library(shop_httplib INTERFACE)
+add_library(httplib::httplib ALIAS shop_httplib)
+target_include_directories(shop_httplib SYSTEM INTERFACE "${SHOP_SIMULATOR_HTTPLIB_SOURCE_DIR}")
+target_compile_definitions(shop_httplib INTERFACE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(shop_httplib INTERFACE
+    Threads::Threads
+    "${SHOP_SIMULATOR_ws2_32_LIBRARY}"
+    "${SHOP_SIMULATOR_crypt32_LIBRARY}"
+)
+
+add_library(shop_json INTERFACE)
+add_library(nlohmann_json::nlohmann_json ALIAS shop_json)
+target_include_directories(shop_json SYSTEM INTERFACE "${SHOP_SIMULATOR_JSON_SOURCE_DIR}/single_include")
+
+add_library(shop_sqlite STATIC "${SHOP_SIMULATOR_SQLITE_SOURCE_DIR}/sqlite3.c")
+add_library(SQLite::SQLite3 ALIAS shop_sqlite)
+target_include_directories(shop_sqlite SYSTEM PUBLIC "${SHOP_SIMULATOR_SQLITE_SOURCE_DIR}")
+target_compile_definitions(shop_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1)
+target_link_libraries(shop_sqlite PRIVATE Threads::Threads)
+
+add_executable(ShopSimulator main.cpp)
+target_compile_options(ShopSimulator PRIVATE /utf-8)
+target_compile_definitions(ShopSimulator PRIVATE UNICODE _UNICODE)
+# Step 1 will move third-party dependencies to HttpServer, JsonCodec and StorageSqlite.
+target_link_libraries(ShopSimulator PRIVATE
+    httplib::httplib
+    nlohmann_json::nlohmann_json
+    SQLite::SQLite3
+    "${SHOP_SIMULATOR_shell32_LIBRARY}"
+)
+
+message(STATUS "ShopSimulator: Windows x64, C++20, static MSVC runtime (/MT; /MTd in Debug)")
+message(STATUS "SDK: ws2_32=${SHOP_SIMULATOR_ws2_32_LIBRARY}")
+message(STATUS "SDK: crypt32=${SHOP_SIMULATOR_crypt32_LIBRARY}")
+message(STATUS "SDK: shell32=${SHOP_SIMULATOR_shell32_LIBRARY}")

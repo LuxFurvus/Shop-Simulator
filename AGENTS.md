@@ -7,6 +7,8 @@
 Общий план развития приложения находится в файле `C:\Users\Admin\Desktop\Shop Simulator\GENPLAN.md`.
 Описание конечный характеристик приложения находится в файле `C:\Users\Admin\Desktop\Shop Simulator\TASK.md`.
 
+Файл README.md с описанием проекта не создавай!
+
 Структура полей в новых классах должна быть следующей:
 - private поля
 - protected поля
