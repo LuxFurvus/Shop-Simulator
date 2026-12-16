@@ -4,6 +4,8 @@
 - This is a Windows 11 Rider CMake project.
 - Do not commit generated build directories, or Rider workspace state.
 
+Общий план развития приложения находится в файле `C:\Users\Admin\Desktop\Shop Simulator\GENPLAN.md`.
+
 Структура полей в новых классах должна быть следующей:
 - private поля
 - protected поля
