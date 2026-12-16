@@ -11,3 +11,9 @@
 @media(max-width:520px){.metrics{grid-template-columns:1fr 1fr}.account-actions{grid-template-columns:1fr;gap:14px}.filters{padding:0 17px 16px;gap:12px}.filters label{flex:1 1 125px}.filters input,.filters select{font-size:16px}.pager{padding:14px 17px;flex-wrap:wrap}.pager span{font-size:10px}.report-body{padding:17px}.detail-values{grid-template-columns:1fr}.detail-values dd{margin-bottom:10px}.section-heading:has(#reconcile){flex-wrap:wrap}}
 
 .money-movement{white-space:nowrap;font-variant-numeric:tabular-nums}.history-card table{min-width:1050px}.report-body table{min-width:480px}
+
+/* Keep asynchronous status updates out of the content layout. */
+.notice{min-height:66px}.recovery{min-height:42px}.recovery #retry{max-width:240px}.panel-status,#products-status,#journal-status{min-height:48px}.metric strong,.stock,.report-values strong{font-variant-numeric:tabular-nums}.scene-caption{min-height:70px}body[data-busy="true"] #game-screen button:disabled{opacity:1}
+@media(max-width:520px){.notice{min-height:88px}.recovery{min-height:78px}.scene-caption{min-height:86px}.panel-status,#products-status,#journal-status{min-height:62px}}
+
+#reconcile-result[data-stale="true"] .success-text{color:var(--muted)}

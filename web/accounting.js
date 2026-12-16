@@ -9,6 +9,18 @@ export class AccountingUi {
   #state = null;
   #active = true;
   #blocked = true;
+  #syncing = false;
+  #journalHead = null;
+  #needsRead = { products: true, journal: true, report: true };
+  #loading = { products: false, journal: false, report: false };
+  #loaded = { products: false, journal: false, report: false };
+  #totals = { products: 0, journal: 0 };
+  #productRows = new Map();
+  #journalRows = new Map();
+  #drafts = new Map();
+  #emptyRows = new Map();
+  #reportView = null;
+  #reconcileSignature = "";
   #queries = { products: {}, journal: {} };
   #pages = { products: 1, journal: 1 };
   #pageCounts = { products: 0, journal: 0 };
@@ -26,7 +38,7 @@ export class AccountingUi {
 
   #text(id, text) {
     const element = this.#element(id);
-    element.textContent = text;
+    this.#setText(element, text);
   }
 
   #decimal(value) {
@@ -45,130 +57,248 @@ export class AccountingUi {
     return Object.fromEntries(entries);
   }
 
+  #setText(node, text) {
+    const value = String(text);
+    if (node.textContent !== value) node.textContent = value;
+  }
+
+  #attribute(node, name, value) {
+    const text = String(value);
+    if (node.getAttribute(name) !== text) node.setAttribute(name, text);
+  }
+
+  #syncChildren(parent, nodes) {
+    const scroll = parent.closest(".table-scroll");
+    const left = scroll === null ? 0 : scroll.scrollLeft;
+    const top = scroll === null ? 0 : scroll.scrollTop;
+    const wanted = new Set(nodes);
+    const children = Array.from(parent.children);
+    for (const child of children) {
+      if (!wanted.has(child)) child.remove();
+    }
+    const focused = document.activeElement;
+    const start = focused.selectionStart;
+    const end = focused.selectionEnd;
+    let cursor = parent.firstElementChild;
+    for (const node of nodes) {
+      if (node === cursor) cursor = cursor.nextElementSibling;
+      else parent.insertBefore(node, cursor);
+    }
+    if (focused.isConnected && document.activeElement !== focused && focused !== document.body) {
+      focused.focus({ preventScroll: true });
+      if (typeof start === "number") focused.setSelectionRange(start, end);
+    }
+    if (scroll !== null) {
+      if (scroll.scrollLeft !== left) scroll.scrollLeft = left;
+      if (scroll.scrollTop !== top) scroll.scrollTop = top;
+    }
+  }
+
+  #panelStatus(kind, message, loading, stale) {
+    const target = kind === "reconciliation" ? "reconcile-status" : `${kind}-status`;
+    this.#text(target, message);
+    const content = kind === "report" ? "report-result" : kind === "reconciliation" ? "reconcile-result" : `${kind}-table`;
+    const panel = this.#element(content);
+    this.#attribute(panel, "aria-busy", loading);
+    this.#attribute(panel, "data-stale", stale);
+  }
+
   #apply(kind) {
     const formId = kind === "products" ? "products-filter" : "journal-filter";
     this.#queries[kind] = this.#values(formId);
     this.#pages[kind] = 1;
+    this.#needsRead[kind] = true;
     this.#loadTable(kind);
   }
 
   async #loadTable(kind) {
     if (!this.#active || this.#state === null) return;
+    if (this.#syncing) { this.#needsRead[kind] = true; return; }
     const run = ++this.#runs[kind];
     const expected = this.#state.revision;
     const query = { ...this.#queries[kind], page: this.#pages[kind], expectedRevision: expected };
     const path = kind === "products" ? "/api/products" : "/api/journal";
-    this.#clearTable(kind);
-    this.#text(`${kind}-status`, "Загружаем страницу…");
+    this.#needsRead[kind] = false;
+    this.#loading[kind] = true;
+    this.#tableControls(kind, true);
+    const message = this.#loaded[kind] ? `Найдено: ${this.#totals[kind]}. Обновляется…` : "Загружаем страницу…";
+    this.#panelStatus(kind, message, true, true);
     try {
       const page = await this.#api.query(path, query);
       if (!this.#active || run !== this.#runs[kind]) return;
       if (page.revision !== expected || this.#state.revision !== expected) { this.#stale(kind); return; }
       this.#pages[kind] = page.page;
       this.#pageCounts[kind] = page.pages;
+      this.#totals[kind] = page.total;
       if (kind === "products") this.#renderProducts(page.items);
       else this.#renderJournal(page.items);
-      this.#text(`${kind}-status`, `Найдено: ${page.total}.`);
+      this.#loaded[kind] = true;
+      this.#panelStatus(kind, `Найдено: ${page.total}.`, false, false);
       const count = page.pages === 0 ? "Нет записей" : `Страница ${page.page} из ${page.pages}`;
       this.#text(`${kind}-page`, count);
-      const previous = this.#element(`${kind}-prev`);
-      const next = this.#element(`${kind}-next`);
-      previous.disabled = page.page <= 1;
-      next.disabled = page.page >= page.pages;
     } catch (error) {
       if (this.#active && run === this.#runs[kind]) this.#readError(kind, error);
+    } finally {
+      if (this.#active && run === this.#runs[kind]) {
+        this.#loading[kind] = false;
+        this.#tableControls(kind, false);
+      }
     }
+  }
+
+  #tableControls(kind, loading) {
+    const previous = this.#element(`${kind}-prev`);
+    const next = this.#element(`${kind}-next`);
+    const previousDisabled = loading || this.#pages[kind] <= 1;
+    const nextDisabled = loading || this.#pages[kind] >= this.#pageCounts[kind];
+    if (previous.disabled !== previousDisabled) previous.disabled = previousDisabled;
+    if (next.disabled !== nextDisabled) next.disabled = nextDisabled;
+  }
+
+  #productRow(product) {
+    let view = this.#productRows.get(product.id);
+    if (view) return view;
+    const row = this.#make("tr", "", "");
+    row.dataset.productId = product.id;
+    const nameCell = this.#make("td", "", "");
+    const name = this.#make("span", "", product.name);
+    const code = this.#make("span", "operation-sub", product.id);
+    nameCell.append(name, code);
+    const stock = this.#make("td", "", "");
+    const purchase = this.#make("td", "", "");
+    const retail = this.#make("td", "", "");
+    const editor = this.#make("td", "", "");
+    const form = this.#make("form", "price-editor", "");
+    const input = this.#make("input", "price-input", "");
+    input.type = "text";
+    input.inputMode = "decimal";
+    input.required = true;
+    input.dataset.mutation = "";
+    input.disabled = this.#blocked;
+    const button = this.#make("button", "button secondary", "Сохранить");
+    button.type = "submit";
+    button.dataset.mutation = "";
+    button.disabled = this.#blocked;
+    form.append(input, button);
+    input.addEventListener("input", () => this.#drafts.set(product.id, input.value));
+    input.addEventListener("blur", () => {
+      if (!this.#drafts.has(product.id)) {
+        const formatted = this.#decimal(view.currentRetail);
+        if (input.value !== formatted) input.value = formatted;
+      }
+    });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (this.#blocked || !this.#active) return;
+      try {
+        const retailPrice = AccountingUi.ParseAmount(input.value);
+        this.#submit("/api/price", { productId: product.id, retailPrice });
+      } catch (error) { this.#text("products-status", error.message); }
+    });
+    editor.append(form);
+    row.append(nameCell, stock, purchase, retail, editor);
+    view = { row, name, stock, purchase, retail, input, button, currentRetail: product.retailPrice };
+    this.#productRows.set(product.id, view);
+    return view;
   }
 
   #renderProducts(products) {
     const table = this.#element("products-table");
-    table.replaceChildren();
+    const nodes = [];
     for (const product of products) {
-      const row = this.#make("tr", "", "");
-      const name = this.#make("td", "", product.name);
-      const code = this.#make("span", "operation-sub", product.id);
-      name.append(code);
-      const stock = this.#make("td", "", `${product.stock} ед.`);
-      const purchaseText = MoneyFormatter.Amount(product.purchasePrice);
-      const purchase = this.#make("td", "", purchaseText);
-      const retailText = MoneyFormatter.Amount(product.retailPrice);
-      const retail = this.#make("td", "", retailText);
-      const editor = this.#make("td", "", "");
-      const form = this.#make("form", "price-editor", "");
-      const input = this.#make("input", "price-input", "");
-      input.type = "text";
-      input.inputMode = "decimal";
-      input.required = true;
-      input.dataset.mutation = "";
-      input.value = this.#decimal(product.retailPrice);
-      input.setAttribute("aria-label", `Новая цена: ${product.name}, ₽`);
-      input.disabled = this.#blocked;
-      const button = this.#make("button", "button secondary", "Сохранить");
-      button.type = "submit";
-      button.dataset.mutation = "";
-      button.disabled = this.#blocked;
-      form.append(input, button);
-      form.addEventListener("submit", event => {
-        event.preventDefault();
-        if (this.#blocked || !this.#active) return;
-        try {
-          const retailPrice = AccountingUi.ParseAmount(input.value);
-          this.#submit("/api/price", { productId: product.id, retailPrice });
-        } catch (error) { this.#text("products-status", error.message); }
-      });
-      editor.append(form);
-      row.append(name, stock, purchase, retail, editor);
-      table.append(row);
+      const view = this.#productRow(product);
+      this.#setText(view.name, product.name);
+      this.#setText(view.stock, `${product.stock} ед.`);
+      const purchase = MoneyFormatter.Amount(product.purchasePrice);
+      const retail = MoneyFormatter.Amount(product.retailPrice);
+      this.#setText(view.purchase, purchase);
+      this.#setText(view.retail, retail);
+      view.currentRetail = product.retailPrice;
+      this.#attribute(view.input, "aria-label", `Новая цена: ${product.name}, ₽`);
+      const draft = this.#drafts.get(product.id);
+      if (draft !== undefined) {
+        if (view.input.value !== draft) view.input.value = draft;
+      } else if (document.activeElement !== view.input) {
+        const formatted = this.#decimal(product.retailPrice);
+        if (view.input.value !== formatted) view.input.value = formatted;
+      }
+      nodes.push(view.row);
     }
-    if (products.length === 0) this.#empty(table, 5);
+    if (nodes.length === 0) {
+      const empty = this.#empty("products", 5);
+      nodes.push(empty);
+    }
+    this.#syncChildren(table, nodes);
   }
 
-  #empty(table, columns) {
-    const row = this.#make("tr", "", "");
+  #empty(kind, columns) {
+    let row = this.#emptyRows.get(kind);
+    if (row) return row;
+    row = this.#make("tr", "", "");
     const cell = this.#make("td", "", "По выбранным условиям записей нет.");
     cell.colSpan = columns;
     row.append(cell);
-    table.append(row);
+    this.#emptyRows.set(kind, row);
+    return row;
+  }
+
+  #journalRow(operation) {
+    const row = this.#make("tr", "", "");
+    row.dataset.operationId = operation.id;
+    const number = this.#make("td", "", `№ ${operation.id} · день ${operation.day}`);
+    const type = this.#make("td", "", this.#names[operation.type]);
+    const source = operation.source === "system" ? "Система" : "Вручную";
+    const sourceNode = this.#make("span", "operation-sub", source);
+    type.append(sourceNode);
+    const product = this.#make("td", "", operation.productName || "—");
+    const description = OperationView.Details(operation);
+    if (description) {
+      const detail = this.#make("span", "operation-sub", description);
+      product.append(detail);
+    }
+    if (operation.reason && operation.quantity > 0) {
+      const reason = this.#make("span", "operation-reason", operation.reason);
+      product.append(reason);
+    }
+    const movements = [];
+    for (const field of ["cashDelta", "walletDelta"]) {
+      const formatted = MoneyFormatter.Change(operation[field]);
+      const cell = this.#make("td", "money-movement", formatted);
+      movements.push(cell);
+    }
+    const before = MoneyFormatter.Amount(operation.cashBefore);
+    const after = MoneyFormatter.Amount(operation.cashAfter);
+    const cash = this.#make("td", "", `${before} → ${after}`);
+    const action = this.#make("td", "", "");
+    const button = this.#make("button", "button quiet", "Открыть");
+    button.type = "button";
+    button.addEventListener("click", () => this.#detail(operation.id));
+    action.append(button);
+    row.append(number, type, product, ...movements, cash, action);
+    return row;
   }
 
   #renderJournal(operations) {
     const table = this.#element("journal-table");
-    table.replaceChildren();
+    const nodes = [];
+    const keys = new Set();
     for (const operation of operations) {
-      const row = this.#make("tr", "", "");
-      const number = this.#make("td", "", `№ ${operation.id} · день ${operation.day}`);
-      const type = this.#make("td", "", this.#names[operation.type]);
-      const source = operation.source === "system" ? "Система" : "Вручную";
-      const sourceNode = this.#make("span", "operation-sub", source);
-      type.append(sourceNode);
-      const product = this.#make("td", "", operation.productName || "—");
-      const description = OperationView.Details(operation);
-      if (description) {
-        const detail = this.#make("span", "operation-sub", description);
-        product.append(detail);
+      keys.add(operation.id);
+      let row = this.#journalRows.get(operation.id);
+      if (!row) {
+        row = this.#journalRow(operation);
+        this.#journalRows.set(operation.id, row);
       }
-      if (operation.reason && operation.quantity > 0) {
-        const reason = this.#make("span", "operation-reason", operation.reason);
-        product.append(reason);
-      }
-      const movements = [];
-      for (const field of ["cashDelta", "walletDelta"]) {
-        const formatted = MoneyFormatter.Change(operation[field]);
-        const cell = this.#make("td", "money-movement", formatted);
-        movements.push(cell);
-      }
-      const before = MoneyFormatter.Amount(operation.cashBefore);
-      const after = MoneyFormatter.Amount(operation.cashAfter);
-      const cash = this.#make("td", "", `${before} → ${after}`);
-      const action = this.#make("td", "", "");
-      const button = this.#make("button", "button quiet", "Открыть");
-      button.type = "button";
-      button.addEventListener("click", () => this.#detail(operation.id));
-      action.append(button);
-      row.append(number, type, product, ...movements, cash, action);
-      table.append(row);
+      nodes.push(row);
     }
-    if (operations.length === 0) this.#empty(table, 7);
+    if (nodes.length === 0) {
+      const empty = this.#empty("journal", 7);
+      nodes.push(empty);
+    }
+    this.#syncChildren(table, nodes);
+    for (const key of this.#journalRows.keys()) {
+      if (!keys.has(key)) this.#journalRows.delete(key);
+    }
   }
 
   #detailValue(list, label, value) {
@@ -237,86 +367,131 @@ export class AccountingUi {
     }
   }
 
-  #reportValue(container, label, value, movement) {
-    const line = this.#make("p", "", label);
-    const formatted = movement ? MoneyFormatter.Change(value) : MoneyFormatter.Amount(value);
-    const amount = this.#make("strong", "", formatted);
-    line.append(amount);
-    container.append(line);
+  #ensureReport() {
+    if (this.#reportView !== null) return this.#reportView;
+    const container = this.#element("report-result");
+    const heading = this.#make("p", "", "");
+    const values = this.#make("div", "report-values", "");
+    const amounts = new Map();
+    for (const [field, label] of [["revenue", "Выручка"], ["purchases", "Закупки"], ["rent", "Аренда"], ["expansion", "Расширение"], ["result", "Денежный результат"], ["withdrawals", "Изъятия (отдельно)"], ["walletChange", "Изменение кошелька"]]) {
+      const line = this.#make("p", "", label);
+      const amount = this.#make("strong", "", "");
+      line.append(amount);
+      values.append(line);
+      amounts.set(field, amount);
+    }
+    const balances = this.#make("dl", "detail-values", "");
+    const balanceValues = new Map();
+    for (const [field, label] of [["cash", "Касса"], ["wallet", "Кошелёк"]]) {
+      const term = this.#make("dt", "", `${label}: начало → конец`);
+      const value = this.#make("dd", "", "");
+      balances.append(term, value);
+      balanceValues.set(field, value);
+    }
+    const scroll = this.#make("div", "table-scroll", "");
+    scroll.tabIndex = 0;
+    const table = this.#make("table", "", "");
+    const head = this.#make("tr", "", "");
+    for (const label of ["Товар", "На начало, ед.", "На конец, ед."]) {
+      const cell = this.#make("th", "", label);
+      head.append(cell);
+    }
+    const thead = this.#make("thead", "", "");
+    thead.append(head);
+    const body = this.#make("tbody", "", "");
+    table.append(thead, body);
+    scroll.append(table);
+    container.append(heading, values, balances, scroll);
+    this.#reportView = { heading, amounts, balanceValues, body, rows: new Map() };
+    return this.#reportView;
+  }
+
+  #renderReport(report) {
+    const view = this.#ensureReport();
+    const status = report.incomplete ? "Текущий день ещё не завершён; аренда за него пока не списана." : "Все дни выбранного периода завершены.";
+    this.#setText(view.heading, `Дни ${report.fromDay}–${report.toDay}. ${status}`);
+    for (const [field, node] of view.amounts) {
+      const movement = field === "result" || field === "walletChange";
+      const amount = movement ? MoneyFormatter.Change(report[field]) : MoneyFormatter.Amount(report[field]);
+      this.#setText(node, amount);
+    }
+    for (const [field, node] of view.balanceValues) {
+      const before = MoneyFormatter.Amount(report.beginning[field]);
+      const after = MoneyFormatter.Amount(report.ending[field]);
+      this.#setText(node, `${before} → ${after}`);
+    }
+    const stocks = new Map();
+    for (const product of report.beginning.products) stocks.set(product.id, product.stock);
+    const nodes = [];
+    const keys = new Set();
+    for (const product of report.ending.products) {
+      keys.add(product.id);
+      let item = view.rows.get(product.id);
+      if (!item) {
+        const row = this.#make("tr", "", "");
+        row.dataset.productId = product.id;
+        const name = this.#make("td", "", "");
+        const before = this.#make("td", "", "");
+        const after = this.#make("td", "", "");
+        row.append(name, before, after);
+        item = { row, name, before, after };
+        view.rows.set(product.id, item);
+      }
+      const beginning = stocks.get(product.id) || 0;
+      this.#setText(item.name, product.name);
+      this.#setText(item.before, beginning);
+      this.#setText(item.after, product.stock);
+      nodes.push(item.row);
+    }
+    this.#syncChildren(view.body, nodes);
+    for (const key of view.rows.keys()) {
+      if (!keys.has(key)) view.rows.delete(key);
+    }
   }
 
   async #loadReport() {
     if (!this.#active || this.#state === null) return;
+    if (this.#syncing) { this.#needsRead.report = true; return; }
     const run = ++this.#runs.report;
     const query = this.#values("report-filter");
     const expected = this.#state.revision;
     query.expectedRevision = expected;
-    this.#text("report-result", "Рассчитываем отчёт по журналу…");
+    this.#needsRead.report = false;
+    this.#loading.report = true;
+    const message = this.#loaded.report ? "Обновляется… Показан предыдущий отчёт." : "Рассчитываем отчёт по журналу…";
+    this.#panelStatus("report", message, true, true);
     try {
       const report = await this.#api.query("/api/report", query);
       if (!this.#active || run !== this.#runs.report) return;
       if (report.revision !== expected || this.#state.revision !== expected) { this.#stale("report"); return; }
-      const container = this.#element("report-result");
-      container.replaceChildren();
-      const status = report.incomplete ? "Текущий день ещё не завершён; аренда за него пока не списана." : "Все дни выбранного периода завершены.";
-      const heading = this.#make("p", "", `Дни ${report.fromDay}–${report.toDay}. ${status}`);
-      const values = this.#make("div", "report-values", "");
-      for (const [field, label] of [["revenue", "Выручка"], ["purchases", "Закупки"], ["rent", "Аренда"], ["expansion", "Расширение"], ["result", "Денежный результат"], ["withdrawals", "Изъятия (отдельно)"], ["walletChange", "Изменение кошелька"]]) {
-        const movement = field === "result" || field === "walletChange";
-        this.#reportValue(values, label, report[field], movement);
-      }
-      container.append(heading, values);
-      const balances = this.#make("dl", "detail-values", "");
-      for (const [field, label] of [["cash", "Касса"], ["wallet", "Кошелёк"]]) {
-        const before = MoneyFormatter.Amount(report.beginning[field]);
-        const after = MoneyFormatter.Amount(report.ending[field]);
-        this.#detailValue(balances, `${label}: начало → конец`, `${before} → ${after}`);
-      }
-      container.append(balances);
-      const scroll = this.#make("div", "table-scroll", "");
-      scroll.tabIndex = 0;
-      const table = this.#make("table", "", "");
-      const head = this.#make("tr", "", "");
-      for (const text of ["Товар", "На начало, ед.", "На конец, ед."]) {
-        const cell = this.#make("th", "", text);
-        head.append(cell);
-      }
-      const thead = this.#make("thead", "", "");
-      thead.append(head);
-      const body = this.#make("tbody", "", "");
-      for (const product of report.ending.products) {
-        let beginning = 0;
-        for (const before of report.beginning.products) {
-          if (before.id === product.id) beginning = before.stock;
-        }
-        const row = this.#make("tr", "", "");
-        for (const text of [product.name, beginning, product.stock]) {
-          const cell = this.#make("td", "", text);
-          row.append(cell);
-        }
-        body.append(row);
-      }
-      table.append(thead, body);
-      scroll.append(table);
-      container.append(scroll);
+      this.#renderReport(report);
+      this.#loaded.report = true;
+      this.#panelStatus("report", "Отчёт актуален.", false, false);
     } catch (error) {
       if (this.#active && run === this.#runs.report) this.#readError("report", error);
+    } finally {
+      if (this.#active && run === this.#runs.report) this.#loading.report = false;
     }
   }
 
   async #reconcile() {
     if (!this.#active || this.#state === null) return;
     this.#reconcileWanted = true;
+    if (this.#syncing) return;
     const expected = this.#state.revision;
     const run = ++this.#runs.reconciliation;
     const button = this.#element("reconcile");
     button.disabled = true;
-    this.#text("reconcile-result", "Восстанавливаем состояние по всей истории…");
+    this.#panelStatus("reconciliation", "Восстанавливаем состояние по всей истории…", true, true);
     try {
       const result = await this.#api.query("/api/reconciliation", { expectedRevision: expected });
       if (!this.#active || run !== this.#runs.reconciliation) return;
       if (result.revision !== expected || this.#state.revision !== expected) { this.#stale("reconciliation"); return; }
       this.#reconcileWanted = false;
+      this.#panelStatus("reconciliation", "Сверка завершена для текущего состояния.", false, false);
+      const signature = JSON.stringify(result);
+      if (signature === this.#reconcileSignature) return;
+      this.#reconcileSignature = signature;
       const container = this.#element("reconcile-result");
       container.replaceChildren();
       const message = !result.complete ? `Восстановление остановлено. Итоговые остатки не проверены. Обработано операций: ${result.operations}.` : result.matched ? `Сверка успешна. Проверено операций: ${result.operations}.` : `Найдены расхождения. Проверено операций: ${result.operations}. Данные не изменены.`;
@@ -344,27 +519,17 @@ export class AccountingUi {
     }
   }
 
-  #clearTable(kind) {
-    const table = this.#element(`${kind === "products" ? "products" : "journal"}-table`);
-    table.replaceChildren();
-    for (const suffix of ["prev", "next"]) {
-      const button = this.#element(`${kind}-${suffix}`);
-      button.disabled = true;
-    }
-  }
-
   #stale(kind) {
-    if (kind === "products" || kind === "journal") this.#clearTable(kind);
+    if (kind !== "reconciliation") this.#needsRead[kind] = true;
     const refreshing = this.#resync();
-    const message = refreshing ? "Данные изменились в другой вкладке. Обновляем состояние…" : "Данные устарели. Нажмите «Обновить состояние».";
-    const target = kind === "reconciliation" ? "reconcile-result" : kind === "report" ? "report-result" : `${kind}-status`;
-    this.#text(target, message);
+    const message = refreshing ? "Данные устарели. Обновляем состояние…" : "Данные устарели. Нажмите «Обновить состояние».";
+    this.#panelStatus(kind, message, false, true);
   }
 
   #readError(kind, error) {
     if (error.code === "state_changed") { this.#stale(kind); return; }
-    const target = kind === "reconciliation" ? "reconcile-result" : kind === "report" ? "report-result" : `${kind}-status`;
-    this.#text(target, error.message);
+    if (kind !== "reconciliation") this.#needsRead[kind] = true;
+    this.#panelStatus(kind, `Данные не обновлены: ${error.message}`, false, true);
   }
 
   constructor(api, submit, resync) {
@@ -389,9 +554,16 @@ export class AccountingUi {
   showJournal(id) { this.#detail(id); }
 
   setBlocked(blocked) {
+    if (this.#blocked === blocked) return;
     this.#blocked = blocked;
     const controls = document.querySelectorAll("[data-mutation]");
-    for (const control of controls) control.disabled = blocked;
+    for (const control of controls) {
+      if (control.disabled !== blocked) control.disabled = blocked;
+    }
+    for (const view of this.#productRows.values()) {
+      if (view.input.disabled !== blocked) view.input.disabled = blocked;
+      if (view.button.disabled !== blocked) view.button.disabled = blocked;
+    }
   }
 
   setActive(active) {
@@ -405,40 +577,85 @@ export class AccountingUi {
   }
 
   beginRefresh() {
-    for (const kind of ["products", "journal"]) {
+    this.#syncing = true;
+    for (const kind of ["products", "journal", "report"]) {
+      if (!this.#loading[kind]) continue;
       ++this.#runs[kind];
-      this.#clearTable(kind);
-      this.#text(`${kind}-status`, "Обновляем состояние…");
+      this.#loading[kind] = false;
+      this.#needsRead[kind] = true;
+      this.#panelStatus(kind, "Ожидаем подтверждения состояния…", true, true);
     }
-    ++this.#runs.report;
-    ++this.#runs.reconciliation;
-    this.#text("report-result", "Обновляем состояние…");
-    this.#text("reconcile-result", "Обновляем состояние. Предыдущая сверка не применяется.");
-    const button = this.#element("reconcile");
-    button.disabled = false;
+    if (this.#reconcileWanted) {
+      ++this.#runs.reconciliation;
+      this.#panelStatus("reconciliation", "Ожидаем подтверждения состояния…", true, true);
+      const button = this.#element("reconcile");
+      button.disabled = false;
+    }
   }
 
-  updateState(state) {
+  finishFailedRefresh() {
+    this.#syncing = false;
+    for (const kind of ["products", "journal", "report"]) {
+      this.#needsRead[kind] = true;
+      this.#panelStatus(kind, "Состояние не подтверждено. Показаны последние полученные данные.", false, true);
+      if (kind !== "report") this.#tableControls(kind, false);
+    }
+    this.#panelStatus("reconciliation", "Актуальность предыдущей сверки не подтверждена.", false, true);
+  }
+
+  confirmPrice(productId, amount) {
+    const draft = this.#drafts.get(productId);
+    if (draft === undefined) return;
+    try {
+      const parsed = AccountingUi.ParseAmount(draft);
+      if (parsed !== amount) return;
+    } catch { return; }
+    this.#drafts.delete(productId);
+    const view = this.#productRows.get(productId);
+    if (!view) return;
+    for (const product of this.#state.products) {
+      if (product.id !== productId) continue;
+      view.currentRetail = product.retailPrice;
+      const formatted = this.#decimal(product.retailPrice);
+      if (view.input.value !== formatted) view.input.value = formatted;
+    }
+  }
+
+  updateState(state, journalHead) {
     if (!this.#active) return;
-    const previousDay = this.#state === null ? null : this.#state.day;
+    const previous = this.#state;
+    const first = previous === null;
+    const changed = first || previous.revision !== state.revision;
+    const oldProducts = first ? "" : JSON.stringify(previous.products);
+    const newProducts = JSON.stringify(state.products);
+    const productsChanged = oldProducts !== newProducts;
+    const journalChanged = this.#journalHead !== journalHead;
     this.#state = state;
+    this.#journalHead = journalHead;
+    this.#syncing = false;
     const wallet = MoneyFormatter.Amount(state.wallet);
     this.#text("wallet", wallet);
     this.#text("completed-days", `Завершённых дней: ${state.completedDays}. Следующее закрытие дня спишет 50 ₽ из кассы.`);
     const to = this.#element("report-to");
     const from = this.#element("report-from");
-    if (previousDay === null) to.value = state.day;
-    to.max = state.day;
-    from.max = state.day;
-    {
+    if (first) to.value = state.day;
+    this.#attribute(to, "max", state.day);
+    this.#attribute(from, "max", state.day);
+    if (productsChanged) this.#needsRead.products = true;
+    if (journalChanged) this.#needsRead.journal = true;
+    if (changed) {
+      this.#needsRead.report = true;
+      for (const kind of ["products", "journal"]) {
+        if (this.#loading[kind]) this.#needsRead[kind] = true;
+      }
       ++this.#runs.reconciliation;
       const button = this.#element("reconcile");
-      button.disabled = false;
-      this.#text("reconcile-result", "Состояние обновлено. Нажмите «Сверить» для проверки текущего состояния.");
+      if (button.disabled) button.disabled = false;
+      this.#panelStatus("reconciliation", "Состояние изменилось. Предыдущая сверка не подтверждает текущие данные.", false, true);
     }
-    this.#loadTable("products");
-    this.#loadTable("journal");
-    this.#loadReport();
+    if (this.#needsRead.products) this.#loadTable("products");
+    if (this.#needsRead.journal) this.#loadTable("journal");
+    if (this.#needsRead.report) this.#loadReport();
     if (this.#reconcileWanted) this.#reconcile();
   }
 
@@ -456,6 +673,7 @@ export class AccountingUi {
           const next = this.#pages[kind] + delta;
           if (next < 1 || next > this.#pageCounts[kind]) return;
           this.#pages[kind] = next;
+          this.#needsRead[kind] = true;
           this.#loadTable(kind);
         });
       }
@@ -476,7 +694,7 @@ export class AccountingUi {
       this.#submit("/api/end-day", { expectedDay: this.#state.day });
     });
     const report = this.#element("report-filter");
-    report.addEventListener("submit", event => { event.preventDefault(); this.#loadReport(); });
+    report.addEventListener("submit", event => { event.preventDefault(); this.#needsRead.report = true; this.#loadReport(); });
     const reconcile = this.#element("reconcile");
     reconcile.addEventListener("click", () => this.#reconcile());
     const close = this.#element("operation-close");

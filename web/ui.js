@@ -12,6 +12,10 @@ class UiController {
   #refreshing = false;
   #lifecycle = "running";
   #lastAnimated = 0n;
+  #productViews = new Map();
+  #stageViews = new Map();
+  #operationRows = new Map();
+  #blockedFocus = null;
   #resyncBudget = 1;
   #resyncRequested = false;
   #syncTimer = null;
@@ -29,50 +33,77 @@ class UiController {
 
   #text(id, text) {
     const element = this.#element(id);
-    element.textContent = text;
+    const value = String(text);
+    if (element.textContent !== value) element.textContent = value;
   }
 
   #notice(message, tone) {
     const element = this.#element("notice");
-    element.textContent = message;
-    element.dataset.tone = tone;
+    this.#text("notice", message);
+    if (element.dataset.tone !== tone) element.dataset.tone = tone;
   }
 
   #controls() {
     const running = this.#lifecycle === "running";
     const closing = this.#lifecycle === "closing";
     const working = closing || (running && (this.#busy || this.#refreshing));
-    document.body.dataset.lifecycle = this.#lifecycle;
-    document.body.dataset.busy = working ? "true" : "false";
+    if (document.body.dataset.lifecycle !== this.#lifecycle) document.body.dataset.lifecycle = this.#lifecycle;
+    const busyValue = working ? "true" : "false";
+    if (document.body.dataset.busy !== busyValue) document.body.dataset.busy = busyValue;
     const blocked = this.#busy || this.#refreshing || !running || this.#pending !== null || this.#state === null;
     const controls = document.querySelectorAll("#supply-form input, #supply-form select, #supply-form button, #sale-form input, #sale-form select, #sale-form button");
+    if (blocked && this.#blockedFocus === null) {
+      const focused = document.activeElement;
+      const mutation = focused.matches("#supply-form input, #supply-form select, #supply-form button, #sale-form input, #sale-form select, #sale-form button, [data-mutation]");
+      if (mutation) this.#blockedFocus = { node: focused, start: focused.selectionStart, end: focused.selectionEnd };
+    }
     for (const control of controls) {
-      control.disabled = blocked;
+      if (control.disabled !== blocked) control.disabled = blocked;
     }
     this.#accounting.setBlocked(blocked);
     this.#accounting.setActive(running);
     const exit = this.#element("exit");
-    exit.disabled = this.#busy || !running;
-    exit.hidden = !running;
+    const exitDisabled = this.#busy || !running;
+    if (exit.disabled !== exitDisabled) exit.disabled = exitDisabled;
+    if (exit.hidden !== !running) exit.hidden = !running;
     const retry = this.#element("retry");
-    retry.hidden = this.#pending === null || !running;
-    retry.disabled = this.#busy || this.#refreshing;
+    const retryAvailable = this.#pending !== null && !this.#busy && !this.#refreshing && running;
+    if (retry.hidden !== !running) retry.hidden = !running;
+    const retryVisibility = retryAvailable ? "visible" : "hidden";
+    if (retry.style.visibility !== retryVisibility) retry.style.visibility = retryVisibility;
+    const retryHidden = retryAvailable ? "false" : "true";
+    if (retry.getAttribute("aria-hidden") !== retryHidden) retry.setAttribute("aria-hidden", retryHidden);
+    const retryDisabled = !retryAvailable || this.#busy || this.#refreshing;
+    if (retry.disabled !== retryDisabled) retry.disabled = retryDisabled;
     const refresh = this.#element("refresh");
-    refresh.disabled = this.#busy || !running || this.#refreshing;
+    const refreshDisabled = this.#busy || !running || this.#refreshing;
+    if (refresh.disabled !== refreshDisabled) refresh.disabled = refreshDisabled;
     const gameScreen = this.#element("game-screen");
-    gameScreen.hidden = !running;
+    if (gameScreen.hidden !== !running) gameScreen.hidden = !running;
     const exitScreen = this.#element("exit-screen");
-    exitScreen.hidden = running;
+    if (exitScreen.hidden !== running) exitScreen.hidden = running;
     const retryExit = this.#element("retry-exit");
-    retryExit.hidden = this.#lifecycle !== "unconfirmed";
-    retryExit.disabled = this.#busy;
+    const retryExitHidden = this.#lifecycle !== "unconfirmed";
+    if (retryExit.hidden !== retryExitHidden) retryExit.hidden = retryExitHidden;
+    if (retryExit.disabled !== this.#busy) retryExit.disabled = this.#busy;
     const homeLink = this.#element("home-link");
     if (running) {
-      homeLink.setAttribute("href", "/");
-      homeLink.removeAttribute("aria-disabled");
+      if (homeLink.getAttribute("href") !== "/") homeLink.setAttribute("href", "/");
+      const disabled = homeLink.hasAttribute("aria-disabled");
+      if (disabled) homeLink.removeAttribute("aria-disabled");
     } else {
-      homeLink.removeAttribute("href");
-      homeLink.setAttribute("aria-disabled", "true");
+      const linked = homeLink.hasAttribute("href");
+      if (linked) homeLink.removeAttribute("href");
+      if (homeLink.getAttribute("aria-disabled") !== "true") homeLink.setAttribute("aria-disabled", "true");
+    }
+    if (!blocked && this.#blockedFocus !== null) {
+      const saved = this.#blockedFocus;
+      this.#blockedFocus = null;
+      const current = document.activeElement;
+      if (saved.node.isConnected && (current === document.body || current === saved.node)) {
+        saved.node.focus({ preventScroll: true });
+        if (typeof saved.start === "number") saved.node.setSelectionRange(saved.start, saved.end);
+      }
     }
   }
 
@@ -102,47 +133,140 @@ class UiController {
     return svg;
   }
 
+  #syncChildren(parent, nodes) {
+    const scroll = parent.closest(".table-scroll");
+    const left = scroll === null ? 0 : scroll.scrollLeft;
+    const top = scroll === null ? 0 : scroll.scrollTop;
+    const wanted = new Set(nodes);
+    const children = Array.from(parent.children);
+    for (const child of children) {
+      if (!wanted.has(child)) child.remove();
+    }
+    const focused = document.activeElement;
+    const start = focused.selectionStart;
+    const end = focused.selectionEnd;
+    let cursor = parent.firstElementChild;
+    for (const node of nodes) {
+      if (node === cursor) cursor = cursor.nextElementSibling;
+      else parent.insertBefore(node, cursor);
+    }
+    if (focused.isConnected && document.activeElement !== focused && focused !== document.body) {
+      focused.focus({ preventScroll: true });
+      if (typeof start === "number") focused.setSelectionRange(start, end);
+    }
+    if (scroll !== null) {
+      if (scroll.scrollLeft !== left) scroll.scrollLeft = left;
+      if (scroll.scrollTop !== top) scroll.scrollTop = top;
+    }
+  }
+
+  #setText(node, text) {
+    const value = String(text);
+    if (node.textContent !== value) node.textContent = value;
+  }
+
+  #productView(product) {
+    let view = this.#productViews.get(product.id);
+    if (view) return view;
+    const card = this.#make("article", "stock-card", "");
+    card.dataset.productId = product.id;
+    const heading = this.#make("h3", "", "");
+    const name = this.#make("span", "", product.name);
+    const empty = this.#make("span", "empty-label", "Нет в наличии");
+    heading.append(name, empty);
+    const stock = this.#make("p", "stock", "");
+    const quantity = this.#make("span", "", "");
+    const unit = this.#make("small", "", " ед.");
+    stock.append(quantity, unit);
+    const prices = this.#make("div", "prices", "");
+    const purchase = this.#make("div", "", "");
+    const retail = this.#make("div", "", "");
+    prices.append(purchase, retail);
+    card.append(heading, stock, prices);
+    const shelf = this.#make("div", "", "");
+    shelf.dataset.productId = product.id;
+    const icon = this.#icon(product.id);
+    const label = this.#make("span", "shelf-label", product.name);
+    shelf.append(icon, label);
+    const options = {};
+    for (const kind of ["supply", "sale"]) {
+      const option = this.#make("option", "", product.name);
+      option.value = product.id;
+      options[kind] = option;
+    }
+    view = { card, name, empty, quantity, purchase, retail, shelf, label, options };
+    this.#productViews.set(product.id, view);
+    return view;
+  }
+
   #renderProducts() {
     const cards = this.#element("stock-cards");
     const shelf = this.#element("shelf-products");
-    cards.replaceChildren();
-    shelf.replaceChildren();
+    const cardNodes = [];
+    const shelfNodes = [];
+    const options = { supply: [], sale: [] };
     for (const product of this.#state.products) {
-      const card = this.#make("article", "stock-card", "");
-      const heading = this.#make("h3", "", product.name);
-      const stock = this.#make("p", "stock", `${product.stock} `);
-      const unit = this.#make("small", "", "ед.");
-      stock.append(unit);
-      const prices = this.#make("div", "prices", "");
+      const view = this.#productView(product);
+      this.#setText(view.name, product.name);
+      this.#setText(view.label, product.name);
+      this.#setText(view.quantity, product.stock);
       const purchase = MoneyFormatter.Amount(product.purchasePrice);
       const retail = MoneyFormatter.Amount(product.retailPrice);
-      const purchaseLine = this.#make("div", "", `Закупка ${purchase}`);
-      const retailLine = this.#make("div", "", `Продажа ${retail}`);
-      prices.append(purchaseLine, retailLine);
-      card.append(heading, stock, prices);
-      if (product.stock === 0) {
-        const empty = this.#make("span", "empty-label", "Нет в наличии");
-        heading.append(empty);
+      this.#setText(view.purchase, `Закупка ${purchase}`);
+      this.#setText(view.retail, `Продажа ${retail}`);
+      const empty = product.stock === 0;
+      if (view.empty.hidden !== !empty) view.empty.hidden = !empty;
+      const wasEmpty = view.shelf.classList.contains("empty");
+      if (wasEmpty !== empty) view.shelf.classList.toggle("empty", empty);
+      cardNodes.push(view.card);
+      shelfNodes.push(view.shelf);
+      for (const kind of ["supply", "sale"]) {
+        this.#setText(view.options[kind], product.name);
+        options[kind].push(view.options[kind]);
       }
-      cards.append(card);
-      const shelfItem = this.#make("div", product.stock === 0 ? "empty" : "", "");
-      const icon = this.#icon(product.id);
-      const label = this.#make("span", "shelf-label", product.name);
-      shelfItem.append(icon, label);
-      shelf.append(shelfItem);
     }
+    this.#syncChildren(cards, cardNodes);
+    this.#syncChildren(shelf, shelfNodes);
     for (const kind of ["supply", "sale"]) {
       const select = this.#element(`${kind}-product`);
-      const previous = select.value;
-      select.replaceChildren();
-      for (const product of this.#state.products) {
-        const option = this.#make("option", "", product.name);
-        option.value = product.id;
-        option.selected = product.id === previous;
-        select.append(option);
-      }
+      this.#syncChildren(select, options[kind]);
     }
     this.#prices();
+  }
+
+  #renderDevelopment(stages) {
+    const container = this.#element("development-stages");
+    const nodes = [];
+    const keys = new Set();
+    for (const stage of stages) {
+      keys.add(stage.title);
+      let view = this.#stageViews.get(stage.title);
+      if (!view) {
+        const card = this.#make("article", "development-stage", "");
+        const heading = this.#make("h3", "", stage.title);
+        const description = this.#make("p", "", stage.description);
+        const list = this.#make("ul", "", "");
+        card.append(heading, description, list);
+        view = { card, heading, description, list, items: [] };
+        this.#stageViews.set(stage.title, view);
+      }
+      this.#setText(view.heading, stage.title);
+      this.#setText(view.description, stage.description);
+      const items = [];
+      for (let index = 0; index < stage.requirements.length; ++index) {
+        let item = view.items[index];
+        if (!item) item = this.#make("li", "", "");
+        this.#setText(item, stage.requirements[index]);
+        items.push(item);
+      }
+      this.#syncChildren(view.list, items);
+      view.items = items;
+      nodes.push(view.card);
+    }
+    this.#syncChildren(container, nodes);
+    for (const key of this.#stageViews.keys()) {
+      if (!keys.has(key)) this.#stageViews.delete(key);
+    }
   }
 
   #prices() {
@@ -164,49 +288,45 @@ class UiController {
     if (this.#state !== null) {
       const previous = BigInt(this.#state.revision);
       if (revision < previous) return false;
+      if (revision === previous) return true;
     }
+    const previousState = this.#state;
     this.#state = state;
     const cash = MoneyFormatter.Amount(state.cash);
     const revenue = MoneyFormatter.Amount(state.revenue);
     this.#text("cash", cash);
     const negative = BigInt(state.cash) < 0n;
     const cashElement = this.#element("cash");
-    cashElement.classList.toggle("danger-text", negative);
+    const wasNegative = cashElement.classList.contains("danger-text");
+    if (wasNegative !== negative) cashElement.classList.toggle("danger-text", negative);
     const cashCaption = negative ? "Отрицательный остаток кассы означает задолженность" : "Обновляется после сохранения";
     this.#text("cash-caption", cashCaption);
     this.#text("revenue", revenue);
     this.#text("capacity", `${state.used} / ${state.capacity} ед.`);
     this.#text("day", `День ${state.day}`);
     const bar = this.#element("capacity-bar");
-    bar.max = state.capacity;
-    bar.value = state.used;
-    this.#renderProducts();
+    if (bar.max !== state.capacity) bar.max = state.capacity;
+    if (bar.value !== state.used) bar.value = state.used;
+    const oldProducts = previousState === null ? "" : JSON.stringify(previousState.products);
+    const newProducts = JSON.stringify(state.products);
+    if (oldProducts !== newProducts) this.#renderProducts();
     const caption = state.used === 0 ? "Полки пока пусты. Начните с небольшой поставки." : "Ларёк открыт. На полках — ваши товары, у прилавка — новые возможности.";
-    this.#text("scene-caption", caption);
-    const stages = this.#element("development-stages");
-    stages.replaceChildren();
-    for (const stage of state.development) {
-      const card = this.#make("article", "development-stage", "");
-      const heading = this.#make("h3", "", stage.title);
-      const description = this.#make("p", "", stage.description);
-      const requirements = this.#make("ul", "", "");
-      for (const text of stage.requirements) {
-        const item = this.#make("li", "", text);
-        requirements.append(item);
-      }
-      card.append(heading, description, requirements);
-      stages.append(card);
-    }
-    this.#accounting.updateState(state);
-    this.#controls();
+    if (previousState === null || (previousState.used === 0) !== (state.used === 0)) this.#text("scene-caption", caption);
+    const oldDevelopment = previousState === null ? "" : JSON.stringify(previousState.development);
+    const newDevelopment = JSON.stringify(state.development);
+    if (oldDevelopment !== newDevelopment) this.#renderDevelopment(state.development);
     return true;
   }
 
   #renderOperations(operations) {
     const table = this.#element("operations");
-    table.replaceChildren();
+    const nodes = [];
+    const keys = new Set();
     const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня" };
     for (const operation of operations) {
+      keys.add(operation.id);
+      const existing = this.#operationRows.get(operation.id);
+      if (existing) { nodes.push(existing); continue; }
       const row = this.#make("tr", "", "");
       const number = this.#make("td", "", `№ ${operation.id}`);
       const day = this.#make("span", "operation-sub", `День ${operation.day}`);
@@ -242,7 +362,13 @@ class UiController {
       button.addEventListener("click", () => this.#accounting.showJournal(operation.id));
       action.append(button);
       row.append(number, kindCell, product, ...movements, cash, action);
-      table.append(row);
+      row.dataset.operationId = operation.id;
+      this.#operationRows.set(operation.id, row);
+      nodes.push(row);
+    }
+    this.#syncChildren(table, nodes);
+    for (const key of this.#operationRows.keys()) {
+      if (!keys.has(key)) this.#operationRows.delete(key);
     }
     if (operations.length > 0) {
       const latest = BigInt(operations[0].id);
@@ -286,6 +412,8 @@ class UiController {
     const applied = this.#renderState(state);
     if (!applied) return false;
     this.#renderOperations(operations);
+    const head = operations.length === 0 ? "0" : operations[0].id;
+    this.#accounting.updateState(state, head);
     return true;
   }
 
@@ -335,7 +463,7 @@ class UiController {
     } catch (error) {
       if (!this.#busy && this.#lifecycle === "running") {
         this.#notice(error.message, "error");
-        if (this.#state !== null) this.#accounting.updateState(this.#state);
+        if (this.#state !== null) this.#accounting.finishFailedRefresh();
       }
     } finally {
       this.#refreshing = false;
@@ -376,6 +504,9 @@ class UiController {
       this.#pending = null;
       this.#savePending();
       const applied = this.#applySnapshot(response.state, response.journalEntries);
+      if (applied && response.accepted && pending.path === "/api/price") {
+        this.#accounting.confirmPrice(pending.command.productId, pending.command.retailPrice);
+      }
       this.#notice(response.message, response.accepted ? "success" : "error");
       const trade = pending.path === "/api/supply" || pending.path === "/api/sale";
       if (applied && animate && trade) {
@@ -390,7 +521,7 @@ class UiController {
         this.#savePending();
       }
       this.#notice(error.message, "error");
-      if (this.#state !== null) this.#accounting.updateState(this.#state);
+      if (this.#state !== null) this.#accounting.finishFailedRefresh();
     } finally {
       this.#busy = false;
       this.#controls();
