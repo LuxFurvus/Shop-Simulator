@@ -6,7 +6,7 @@ class UiController {
   #pending = null;
   #busy = false;
   #refreshing = false;
-  #closed = false;
+  #lifecycle = "running";
   #lastAnimated = 0n;
 
   #element(id) {
@@ -42,18 +42,56 @@ class UiController {
   }
 
   #controls() {
-    const blocked = this.#busy || this.#refreshing || this.#closed || this.#pending !== null || this.#state === null;
+    const running = this.#lifecycle === "running";
+    const closing = this.#lifecycle === "closing";
+    const working = closing || (running && (this.#busy || this.#refreshing));
+    document.body.dataset.lifecycle = this.#lifecycle;
+    document.body.dataset.busy = working ? "true" : "false";
+    const blocked = this.#busy || this.#refreshing || !running || this.#pending !== null || this.#state === null;
     const controls = document.querySelectorAll("form input, form select, form button");
     for (const control of controls) {
       control.disabled = blocked;
     }
     const exit = this.#element("exit");
-    exit.disabled = this.#busy || this.#closed;
+    exit.disabled = this.#busy || !running;
+    exit.hidden = !running;
     const retry = this.#element("retry");
-    retry.hidden = this.#pending === null || this.#closed;
+    retry.hidden = this.#pending === null || !running;
     retry.disabled = this.#busy || this.#refreshing;
     const refresh = this.#element("refresh");
-    refresh.disabled = this.#busy || this.#closed || this.#refreshing;
+    refresh.disabled = this.#busy || !running || this.#refreshing;
+    const gameScreen = this.#element("game-screen");
+    gameScreen.hidden = !running;
+    const exitScreen = this.#element("exit-screen");
+    exitScreen.hidden = running;
+    const retryExit = this.#element("retry-exit");
+    retryExit.hidden = this.#lifecycle !== "unconfirmed";
+    retryExit.disabled = this.#busy;
+    const homeLink = this.#element("home-link");
+    if (running) {
+      homeLink.setAttribute("href", "/");
+      homeLink.removeAttribute("aria-disabled");
+    } else {
+      homeLink.removeAttribute("href");
+      homeLink.setAttribute("aria-disabled", "true");
+    }
+  }
+
+  #showExitState() {
+    const labels = { closing: "Завершается", closed: "Закрыто", unconfirmed: "Завершение не подтверждено" };
+    const label = labels[this.#lifecycle];
+    this.#text("lifecycle-label", label);
+    this.#text("lifecycle-footer", "Для следующего запуска откройте ShopSimulator.exe. Базу сохранения удалять не нужно.");
+    const panels = document.querySelectorAll("[data-exit-state]");
+    for (const panel of panels) {
+      panel.hidden = panel.dataset.exitState !== this.#lifecycle;
+    }
+    const error = this.#element("exit-error");
+    error.hidden = this.#lifecycle !== "unconfirmed";
+    document.title = `${label} · Shop Simulator`;
+    this.#controls();
+    const heading = this.#element(`${this.#lifecycle}-title`);
+    heading.focus();
   }
 
   #icon(productId) {
@@ -228,18 +266,18 @@ class UiController {
   }
 
   async #refresh() {
-    if (this.#refreshing || this.#busy || this.#closed) return;
+    if (this.#refreshing || this.#busy || this.#lifecycle !== "running") return;
     this.#refreshing = true;
     this.#controls();
     try {
       const state = await this.#api.state();
-      if (this.#busy || this.#closed) return;
+      if (this.#busy || this.#lifecycle !== "running") return;
       this.#renderState(state);
       this.#renderOperations(state.operations);
       const message = this.#pending === null ? "Сохранение загружено. Все подтверждённые действия записаны в базу." : "Остался запрос без подтверждения. Нажмите «Повторить тот же запрос», чтобы безопасно уточнить его результат.";
       this.#notice(message, this.#pending === null ? "neutral" : "error");
     } catch (error) {
-      if (!this.#busy && !this.#closed) this.#notice(error.message, "error");
+      if (!this.#busy && this.#lifecycle === "running") this.#notice(error.message, "error");
     } finally {
       this.#refreshing = false;
       this.#controls();
@@ -248,7 +286,7 @@ class UiController {
 
   async #submit(kind, event) {
     event.preventDefault();
-    if (this.#busy || this.#closed || this.#pending !== null || this.#refreshing) return;
+    if (this.#busy || this.#lifecycle !== "running" || this.#pending !== null || this.#refreshing) return;
     const input = this.#element(`${kind}-quantity`);
     const quantity = Number(input.value);
     const integer = Number.isInteger(quantity);
@@ -264,7 +302,7 @@ class UiController {
   }
 
   async #sendPending() {
-    if (this.#pending === null || this.#busy || this.#closed || this.#refreshing) return;
+    if (this.#pending === null || this.#busy || this.#lifecycle !== "running" || this.#refreshing) return;
     this.#busy = true;
     this.#controls();
     this.#notice("Проверяем действие и сохраняем результат…", "neutral");
@@ -297,18 +335,20 @@ class UiController {
   }
 
   async #exit() {
-    if (this.#busy || this.#closed) return;
+    if (this.#busy || this.#lifecycle === "closing" || this.#lifecycle === "closed") return;
     this.#busy = true;
-    this.#controls();
+    this.#lifecycle = "closing";
+    this.#showExitState();
     try {
-      const response = await this.#api.exit();
-      this.#closed = true;
-      this.#notice(response.message, "neutral");
+      await this.#api.exit();
+      this.#lifecycle = "closed";
     } catch (error) {
-      this.#notice(`${error.message} Если приложение уже закрыто, эту вкладку можно закрыть.`, "error");
+      this.#lifecycle = "unconfirmed";
+      this.#text("exit-error", error.message);
+      console.warn("Не удалось подтвердить выход из Shop Simulator.", error);
     } finally {
       this.#busy = false;
-      this.#controls();
+      this.#showExitState();
     }
   }
 
@@ -330,6 +370,8 @@ class UiController {
     refresh.addEventListener("click", () => this.#refresh());
     const exit = this.#element("exit");
     exit.addEventListener("click", () => this.#exit());
+    const retryExit = this.#element("retry-exit");
+    retryExit.addEventListener("click", () => this.#exit());
     window.addEventListener("focus", () => this.#refresh());
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) this.#refresh();

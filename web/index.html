@@ -20,10 +20,11 @@
   </svg>
   <div class="app-shell">
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Shop Simulator, главная"><span class="brand-mark">Л</span><span>shop simulator<small>Большое дело начинается с малого</small></span></a>
-      <div class="top-actions"><span class="local-label"><i></i> Локальная игра</span><button id="exit" class="button quiet" type="button">Выйти <span aria-hidden="true">↗</span></button></div>
+      <a id="home-link" class="brand" href="/" aria-label="Shop Simulator, главная"><span class="brand-mark">Л</span><span>shop simulator<small>Большое дело начинается с малого</small></span></a>
+      <div class="top-actions"><span class="local-label"><i></i> <span id="lifecycle-label">Локальная игра</span></span><button id="exit" class="button quiet" type="button">Выйти <span aria-hidden="true">↗</span></button></div>
     </header>
     <main>
+      <div id="game-screen">
       <div class="page-heading"><div><p class="eyebrow">ВАША ПЕРВАЯ ТОРГОВАЯ ТОЧКА</p><h1>Дела у прилавка</h1><p class="subtitle">Принимайте поставки, обслуживайте покупателей и растите.</p></div><span id="day" class="day-chip">День 1</span></div>
       <section class="metrics" aria-label="Показатели ларька">
         <article class="metric"><span>Деньги в кассе</span><strong id="cash">—</strong><small>Обновляются после сохранения</small></article>
@@ -51,8 +52,28 @@
       </div>
       <section class="history-card" aria-labelledby="history-title"><div class="section-heading"><div><p class="eyebrow">КАЖДОЕ ДЕЙСТВИЕ НА ВИДУ</p><h2 id="history-title">Последние операции</h2></div><span class="tag">До 20 записей</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="История операций с горизонтальной прокруткой"><table><thead><tr><th>№ / день</th><th>Операция</th><th>Товар и цена</th><th>Сумма</th><th>Касса до → после</th><th>Остаток до → после</th></tr></thead><tbody id="operations"><tr><td colspan="6">Загружаем историю…</td></tr></tbody></table></div><p class="table-note">Точка: ларёк № 1. История сохраняется целиком. Начальный капитал не входит в выручку; отказ покупателю не меняет кассу и остатки.</p></section>
       <section class="development" aria-labelledby="development-title"><div class="section-heading"><div><p class="eyebrow">ДАЛЬШЕ — БОЛЬШЕ</p><h2 id="development-title">От ларька к торговой сети</h2></div><span class="tag">В следующих шагах</span></div><p class="help">Сейчас доступны ручные поставки и продажи. Завершение дня, аренда 50 ₽/день и развитие появятся позже.</p><div id="development-stages" class="development-stages"></div></section>
+      </div>
+      <section id="exit-screen" class="exit-screen" aria-label="Выход из Shop Simulator" hidden>
+        <p class="eyebrow">SHOP SIMULATOR</p>
+        <div role="status" aria-live="polite" aria-atomic="true">
+          <div data-exit-state="closing" hidden>
+            <h1 id="closing-title" tabindex="-1">Завершаем приложение…</h1>
+            <p class="exit-description">Ожидаем завершения текущего действия и ответ приложения. Если подтверждение не придёт за 15 секунд, появится сообщение об ошибке.</p>
+          </div>
+          <div data-exit-state="closed" hidden>
+            <h1 id="closed-title" tabindex="-1">Приложение закрыто. Эту вкладку можно закрыть</h1>
+            <p class="exit-description">Чтобы продолжить игру, снова запустите ShopSimulator.exe. Сохранение останется рядом с приложением.</p>
+          </div>
+          <div data-exit-state="unconfirmed" hidden>
+            <h1 id="unconfirmed-title" tabindex="-1">Не удалось получить подтверждение завершения</h1>
+            <p class="exit-description">Связь могла оборваться после отправки запроса. Торговые действия заблокированы. Повторите запрос выхода или закройте вкладку; если процесс уже завершён, повторный запрос не получит ответа.</p>
+          </div>
+        </div>
+        <p id="exit-error" class="exit-error" hidden></p>
+        <button id="retry-exit" class="button secondary" type="button" hidden>Повторить запрос выхода</button>
+      </section>
     </main>
-    <footer><span>Shop Simulator · Шаг 1</span><span>Прогресс сохраняется рядом с приложением · Закрытие вкладки не завершает игру</span></footer>
+    <footer><span>Shop Simulator · Шаг 1</span><span id="lifecycle-footer">Прогресс сохраняется рядом с приложением · Закрытие вкладки не завершает игру</span></footer>
   </div>
 </body>
 </html>
