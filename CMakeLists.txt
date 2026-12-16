@@ -31,7 +31,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Validate SDK import libraries without adding our own compile/run probes.
-foreach(SHOP_SIMULATOR_SDK_LIBRARY IN ITEMS ws2_32 crypt32 shell32)
+foreach(SHOP_SIMULATOR_SDK_LIBRARY IN ITEMS ws2_32 crypt32 shell32 user32 bcrypt)
     find_library(SHOP_SIMULATOR_${SHOP_SIMULATOR_SDK_LIBRARY}_LIBRARY
         NAMES "${SHOP_SIMULATOR_SDK_LIBRARY}"
         HINTS ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES} ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES} ENV LIB
@@ -66,16 +66,68 @@ target_include_directories(shop_sqlite SYSTEM PUBLIC "${SHOP_SIMULATOR_SQLITE_SO
 target_compile_definitions(shop_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1)
 target_link_libraries(shop_sqlite PRIVATE Threads::Threads)
 
-add_executable(ShopSimulator main.cpp)
-target_compile_options(ShopSimulator PRIVATE /utf-8)
-target_compile_definitions(ShopSimulator PRIVATE UNICODE _UNICODE)
-# Step 1 will move third-party dependencies to HttpServer, JsonCodec and StorageSqlite.
-target_link_libraries(ShopSimulator PRIVATE
-    httplib::httplib
-    nlohmann_json::nlohmann_json
-    SQLite::SQLite3
-    "${SHOP_SIMULATOR_shell32_LIBRARY}"
-)
+add_library(Contracts INTERFACE)
+target_include_directories(Contracts INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/src/contracts/include")
+
+add_library(Catalog STATIC src/catalog/Catalog.cpp)
+target_include_directories(Catalog PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/catalog/include")
+target_link_libraries(Catalog PUBLIC Contracts)
+
+add_library(TradeRules STATIC src/trade_rules/TradeRules.cpp)
+target_include_directories(TradeRules PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/trade_rules/include")
+target_link_libraries(TradeRules PUBLIC Contracts)
+
+add_library(Ledger STATIC src/ledger/Ledger.cpp)
+target_include_directories(Ledger PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ledger/include")
+target_link_libraries(Ledger PUBLIC Contracts)
+
+add_library(Application STATIC src/application/Application.cpp)
+target_include_directories(Application PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/application/include")
+target_link_libraries(Application PUBLIC Contracts PRIVATE TradeRules Ledger)
+
+add_library(StorageSqlite STATIC
+    src/storage_sqlite/StorageSqlite.cpp
+    src/storage_sqlite/SqliteConnection.cpp
+    src/storage_sqlite/Schema.cpp)
+target_include_directories(StorageSqlite PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/storage_sqlite/include")
+target_link_libraries(StorageSqlite PUBLIC Application PRIVATE SQLite::SQLite3)
+
+add_library(JsonCodec STATIC src/json_codec/JsonCodec.cpp)
+target_include_directories(JsonCodec PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/json_codec/include")
+target_link_libraries(JsonCodec PUBLIC Contracts PRIVATE nlohmann_json::nlohmann_json)
+
+# Reconfigure when an embedded asset changes; no external web toolchain is required.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/index.html"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/style.css"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/api.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/index.html" SHOP_HTML)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/style.css" SHOP_CSS)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/api.js" SHOP_API)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js" SHOP_UI)
+configure_file(src/web_assets/WebAssets.cpp.in generated/WebAssets.cpp @ONLY)
+add_library(WebAssets STATIC "${CMAKE_CURRENT_BINARY_DIR}/generated/WebAssets.cpp")
+target_include_directories(WebAssets PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/web_assets/include")
+
+add_library(HttpServer STATIC src/http_server/HttpServer.cpp)
+target_include_directories(HttpServer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/http_server/include")
+target_link_libraries(HttpServer PRIVATE Application JsonCodec WebAssets httplib::httplib)
+
+add_library(WindowsHost STATIC src/windows_host/WindowsHost.cpp)
+target_include_directories(WindowsHost PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/windows_host/include")
+target_link_libraries(WindowsHost PRIVATE Application Catalog Ledger StorageSqlite HttpServer
+    "${SHOP_SIMULATOR_shell32_LIBRARY}" "${SHOP_SIMULATOR_user32_LIBRARY}" "${SHOP_SIMULATOR_bcrypt_LIBRARY}")
+target_compile_definitions(WindowsHost PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+
+add_executable(ShopSimulator WIN32 main.cpp)
+target_link_libraries(ShopSimulator PRIVATE WindowsHost)
+# Retain the project's sole global main() while launching without a console window.
+target_link_options(ShopSimulator PRIVATE /ENTRY:mainCRTStartup)
+
+foreach(SHOP_TARGET IN ITEMS Catalog TradeRules Ledger Application StorageSqlite JsonCodec WebAssets HttpServer WindowsHost ShopSimulator)
+    target_compile_options(${SHOP_TARGET} PRIVATE /utf-8 /W4 /permissive-)
+endforeach()
 
 message(STATUS "ShopSimulator: Windows x64, C++20, static MSVC runtime (/MT; /MTd in Debug)")
 message(STATUS "SDK: ws2_32=${SHOP_SIMULATOR_ws2_32_LIBRARY}")

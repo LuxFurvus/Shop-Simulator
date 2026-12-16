@@ -1,0 +1,25 @@
+#include <shop/WebAssets.h>
+
+namespace shop {
+WebAsset WebAssets::Find(const std::string& path)
+{
+    WebAsset asset;
+    asset.found = true;
+    if (path == "/") {
+        asset.contentType = "text/html; charset=utf-8";
+        asset.content = R"SHOPHTML(@SHOP_HTML@)SHOPHTML";
+    } else if (path == "/assets/style.css") {
+        asset.contentType = "text/css; charset=utf-8";
+        asset.content = R"SHOPCSS(@SHOP_CSS@)SHOPCSS";
+    } else if (path == "/assets/api.js") {
+        asset.contentType = "text/javascript; charset=utf-8";
+        asset.content = R"SHOPAPI(@SHOP_API@)SHOPAPI";
+    } else if (path == "/assets/ui.js") {
+        asset.contentType = "text/javascript; charset=utf-8";
+        asset.content = R"SHOPUI(@SHOP_UI@)SHOPUI";
+    } else {
+        asset.found = false;
+    }
+    return asset;
+}
+}

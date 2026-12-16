@@ -1,0 +1,36 @@
+#pragma once
+#include <sqlite3.h>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+
+namespace shop {
+class SqliteConnection {
+private:
+    sqlite3* handle_ = nullptr;
+public:
+    explicit SqliteConnection(const std::filesystem::path& path);
+    ~SqliteConnection();
+    SqliteConnection(const SqliteConnection&) = delete;
+    SqliteConnection& operator=(const SqliteConnection&) = delete;
+    sqlite3* Handle() const;
+    void Execute(const char* sql);
+    void Rollback() noexcept;
+};
+
+class SqliteStatement {
+private:
+    sqlite3_stmt* handle_ = nullptr;
+public:
+    SqliteStatement(SqliteConnection& connection, const char* sql);
+    ~SqliteStatement();
+    SqliteStatement(const SqliteStatement&) = delete;
+    SqliteStatement& operator=(const SqliteStatement&) = delete;
+    void Bind(int index, std::int64_t value);
+    void Bind(int index, const std::string& value);
+    bool Row();
+    void Done();
+    std::int64_t Integer(int column) const;
+    std::string Text(int column) const;
+};
+}

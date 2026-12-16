@@ -1,0 +1,26 @@
+#pragma once
+#include <shop/IStorage.h>
+#include <filesystem>
+#include <memory>
+
+namespace shop {
+class SqliteConnection;
+class StorageSqlite final : public IStorage {
+private:
+    std::unique_ptr<SqliteConnection> connection_;
+private:
+    void Initialize(const GameState& initial, const Operation& opening);
+public:
+    StorageSqlite(const std::filesystem::path& path, const GameState& initial, const Operation& opening);
+    ~StorageSqlite() override;
+    void Begin() override;
+    void Commit() override;
+    void Rollback() noexcept override;
+    GameState LoadState() override;
+    void SaveState(const GameState& state) override;
+    std::int64_t Append(const Operation& operation) override;
+    std::vector<Operation> RecentOperations(int limit) override;
+    std::optional<StoredCommand> FindCommand(const std::string& id) override;
+    void SaveCommand(const StoredCommand& command) override;
+};
+}

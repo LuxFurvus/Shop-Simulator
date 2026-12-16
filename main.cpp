@@ -1,5 +1,8 @@
 
+#include <shop/WindowsHost.h>
+
 int main()
 {
-    return 0;
+    shop::WindowsHost host;
+    return host.Run();
 }

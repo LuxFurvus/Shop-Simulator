@@ -1,0 +1,349 @@
+import { ApiClient } from "/assets/api.js";
+
+class UiController {
+  #api;
+  #state = null;
+  #pending = null;
+  #busy = false;
+  #refreshing = false;
+  #closed = false;
+  #lastAnimated = 0n;
+
+  #element(id) {
+    return document.getElementById(id);
+  }
+
+  #make(tag, className, text) {
+    const element = document.createElement(tag);
+    element.className = className;
+    element.textContent = text;
+    return element;
+  }
+
+  #text(id, text) {
+    const element = this.#element(id);
+    element.textContent = text;
+  }
+
+  #money(value) {
+    const amount = BigInt(value);
+    const whole = amount / 100n;
+    const fraction = amount % 100n;
+    const wholeText = whole.toLocaleString("ru-RU");
+    const fractionText = String(fraction);
+    const padded = fractionText.padStart(2, "0");
+    return `${wholeText},${padded} ₽`;
+  }
+
+  #notice(message, tone) {
+    const element = this.#element("notice");
+    element.textContent = message;
+    element.dataset.tone = tone;
+  }
+
+  #controls() {
+    const blocked = this.#busy || this.#refreshing || this.#closed || this.#pending !== null || this.#state === null;
+    const controls = document.querySelectorAll("form input, form select, form button");
+    for (const control of controls) {
+      control.disabled = blocked;
+    }
+    const exit = this.#element("exit");
+    exit.disabled = this.#busy || this.#closed;
+    const retry = this.#element("retry");
+    retry.hidden = this.#pending === null || this.#closed;
+    retry.disabled = this.#busy || this.#refreshing;
+    const refresh = this.#element("refresh");
+    refresh.disabled = this.#busy || this.#closed || this.#refreshing;
+  }
+
+  #icon(productId) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    svg.setAttribute("aria-hidden", "true");
+    use.setAttribute("href", `#${productId}-icon`);
+    svg.append(use);
+    return svg;
+  }
+
+  #renderProducts() {
+    const cards = this.#element("stock-cards");
+    const shelf = this.#element("shelf-products");
+    cards.replaceChildren();
+    shelf.replaceChildren();
+    for (const product of this.#state.products) {
+      const card = this.#make("article", "stock-card", "");
+      const heading = this.#make("h3", "", product.name);
+      const stock = this.#make("p", "stock", `${product.stock} `);
+      const unit = this.#make("small", "", "ед.");
+      stock.append(unit);
+      const prices = this.#make("div", "prices", "");
+      const purchase = this.#money(product.purchasePrice);
+      const retail = this.#money(product.retailPrice);
+      const purchaseLine = this.#make("div", "", `Закупка ${purchase}`);
+      const retailLine = this.#make("div", "", `Продажа ${retail}`);
+      prices.append(purchaseLine, retailLine);
+      card.append(heading, stock, prices);
+      if (product.stock === 0) {
+        const empty = this.#make("span", "empty-label", "Нет в наличии");
+        heading.append(empty);
+      }
+      cards.append(card);
+      const shelfItem = this.#make("div", product.stock === 0 ? "empty" : "", "");
+      const icon = this.#icon(product.id);
+      const label = this.#make("span", "shelf-label", product.name);
+      shelfItem.append(icon, label);
+      shelf.append(shelfItem);
+    }
+    for (const kind of ["supply", "sale"]) {
+      const select = this.#element(`${kind}-product`);
+      const previous = select.value;
+      select.replaceChildren();
+      for (const product of this.#state.products) {
+        const option = this.#make("option", "", product.name);
+        option.value = product.id;
+        option.selected = product.id === previous;
+        select.append(option);
+      }
+    }
+    this.#prices();
+  }
+
+  #prices() {
+    if (this.#state === null) return;
+    for (const kind of ["supply", "sale"]) {
+      const select = this.#element(`${kind}-product`);
+      for (const product of this.#state.products) {
+        if (product.id !== select.value) continue;
+        const amount = kind === "supply" ? product.purchasePrice : product.retailPrice;
+        const formatted = this.#money(amount);
+        const label = kind === "supply" ? "Закупочная цена" : "Розничная цена";
+        this.#text(`${kind}-price`, `${label}: ${formatted} за единицу`);
+      }
+    }
+  }
+
+  #renderState(state) {
+    const revision = BigInt(state.revision);
+    if (this.#state !== null) {
+      const previous = BigInt(this.#state.revision);
+      if (revision < previous) return;
+    }
+    this.#state = state;
+    const cash = this.#money(state.cash);
+    const revenue = this.#money(state.revenue);
+    this.#text("cash", cash);
+    this.#text("revenue", revenue);
+    this.#text("capacity", `${state.used} / ${state.capacity} ед.`);
+    this.#text("day", `День ${state.day}`);
+    const bar = this.#element("capacity-bar");
+    bar.max = state.capacity;
+    bar.value = state.used;
+    this.#renderProducts();
+    const caption = state.used === 0 ? "Полки пока пусты. Начните с небольшой поставки." : "Ларёк открыт. На полках — ваши товары, у прилавка — новые возможности.";
+    this.#text("scene-caption", caption);
+    const stages = this.#element("development-stages");
+    stages.replaceChildren();
+    for (const stage of state.development) {
+      const card = this.#make("article", "development-stage", "");
+      const heading = this.#make("h3", "", stage.title);
+      const description = this.#make("p", "", stage.description);
+      const requirements = this.#make("ul", "", "");
+      for (const text of stage.requirements) {
+        const item = this.#make("li", "", text);
+        requirements.append(item);
+      }
+      card.append(heading, description, requirements);
+      stages.append(card);
+    }
+    this.#controls();
+  }
+
+  #renderOperations(operations) {
+    const table = this.#element("operations");
+    table.replaceChildren();
+    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара" };
+    for (const operation of operations) {
+      const row = this.#make("tr", "", "");
+      const number = this.#make("td", "", `№ ${operation.id}`);
+      const day = this.#make("span", "operation-sub", `День ${operation.day}`);
+      number.append(day);
+      const kindCell = this.#make("td", "", "");
+      const kind = this.#make("span", "operation-kind", names[operation.type]);
+      kind.dataset.kind = operation.type;
+      const source = operation.source === "system" ? "Система" : "Вручную";
+      const sourceNode = this.#make("span", "operation-sub", source);
+      kindCell.append(kind, sourceNode);
+      if (operation.reason) {
+        const reason = this.#make("span", "operation-reason", operation.reason);
+        kindCell.append(reason);
+      }
+      const product = this.#make("td", "", operation.productName || "—");
+      if (operation.productId) {
+        const price = this.#money(operation.price);
+        const detail = this.#make("span", "operation-sub", `${operation.quantity} ед. × ${price}`);
+        product.append(detail);
+      }
+      const totalText = this.#money(operation.total);
+      const total = this.#make("td", "", totalText);
+      const before = this.#money(operation.cashBefore);
+      const after = this.#money(operation.cashAfter);
+      const cash = this.#make("td", "", `${before} → ${after}`);
+      const stockText = operation.productId ? `${operation.stockBefore} → ${operation.stockAfter}` : "—";
+      const stock = this.#make("td", "", stockText);
+      row.append(number, kindCell, product, total, cash, stock);
+      table.append(row);
+    }
+    if (operations.length > 0) {
+      const latest = BigInt(operations[0].id);
+      if (latest > this.#lastAnimated) this.#lastAnimated = latest;
+    }
+  }
+
+  #savePending() {
+    try {
+      if (this.#pending === null) {
+        sessionStorage.removeItem("shop-pending-command");
+      } else {
+        const text = JSON.stringify(this.#pending);
+        sessionStorage.setItem("shop-pending-command", text);
+      }
+    } catch {
+      // Storage can be disabled. The in-memory identifier still protects retries in this tab.
+    }
+  }
+
+  #restorePending() {
+    try {
+      const text = sessionStorage.getItem("shop-pending-command");
+      if (!text) return;
+      const pending = JSON.parse(text);
+      const validPath = pending.path === "/api/supply" || pending.path === "/api/sale";
+      const validQuantity = Number.isInteger(pending.command.quantity);
+      if (validPath && validQuantity && typeof pending.command.id === "string" && typeof pending.command.productId === "string") {
+        this.#pending = pending;
+      }
+    } catch {
+      this.#pending = null;
+    }
+  }
+
+  async #refresh() {
+    if (this.#refreshing || this.#busy || this.#closed) return;
+    this.#refreshing = true;
+    this.#controls();
+    try {
+      const state = await this.#api.state();
+      if (this.#busy || this.#closed) return;
+      this.#renderState(state);
+      this.#renderOperations(state.operations);
+      const message = this.#pending === null ? "Сохранение загружено. Все подтверждённые действия записаны в базу." : "Остался запрос без подтверждения. Нажмите «Повторить тот же запрос», чтобы безопасно уточнить его результат.";
+      this.#notice(message, this.#pending === null ? "neutral" : "error");
+    } catch (error) {
+      if (!this.#busy && !this.#closed) this.#notice(error.message, "error");
+    } finally {
+      this.#refreshing = false;
+      this.#controls();
+    }
+  }
+
+  async #submit(kind, event) {
+    event.preventDefault();
+    if (this.#busy || this.#closed || this.#pending !== null || this.#refreshing) return;
+    const input = this.#element(`${kind}-quantity`);
+    const quantity = Number(input.value);
+    const integer = Number.isInteger(quantity);
+    if (!integer || quantity <= 0 || quantity > 2147483647) {
+      this.#notice("Введите целое количество от 1 до 2 147 483 647.", "error");
+      return;
+    }
+    const product = this.#element(`${kind}-product`);
+    const id = crypto.randomUUID();
+    this.#pending = { path: `/api/${kind}`, command: { id, productId: product.value, quantity } };
+    this.#savePending();
+    await this.#sendPending();
+  }
+
+  async #sendPending() {
+    if (this.#pending === null || this.#busy || this.#closed || this.#refreshing) return;
+    this.#busy = true;
+    this.#controls();
+    this.#notice("Проверяем действие и сохраняем результат…", "neutral");
+    const pending = this.#pending;
+    try {
+      const response = await this.#api.trade(pending.path, pending.command);
+      const operationId = BigInt(response.operationId);
+      const animate = operationId > this.#lastAnimated;
+      this.#pending = null;
+      this.#savePending();
+      this.#renderState(response.state);
+      this.#renderOperations(response.operations);
+      this.#notice(response.message, response.accepted ? "success" : "error");
+      if (animate) {
+        const scene = this.#element("scene");
+        const kind = pending.path === "/api/supply" ? "supply" : "sale";
+        scene.dataset.event = response.accepted ? kind : "unfulfilled";
+        this.#text("scene-caption", response.message);
+      }
+    } catch (error) {
+      if (error.definite) {
+        this.#pending = null;
+        this.#savePending();
+      }
+      this.#notice(error.message, "error");
+    } finally {
+      this.#busy = false;
+      this.#controls();
+    }
+  }
+
+  async #exit() {
+    if (this.#busy || this.#closed) return;
+    this.#busy = true;
+    this.#controls();
+    try {
+      const response = await this.#api.exit();
+      this.#closed = true;
+      this.#notice(response.message, "neutral");
+    } catch (error) {
+      this.#notice(`${error.message} Если приложение уже закрыто, эту вкладку можно закрыть.`, "error");
+    } finally {
+      this.#busy = false;
+      this.#controls();
+    }
+  }
+
+  constructor() {
+    const meta = document.querySelector('meta[name="session-token"]');
+    this.#api = new ApiClient(meta.content);
+  }
+
+  start() {
+    for (const kind of ["supply", "sale"]) {
+      const form = this.#element(`${kind}-form`);
+      form.addEventListener("submit", event => this.#submit(kind, event));
+      const select = this.#element(`${kind}-product`);
+      select.addEventListener("change", () => this.#prices());
+    }
+    const retry = this.#element("retry");
+    retry.addEventListener("click", () => this.#sendPending());
+    const refresh = this.#element("refresh");
+    refresh.addEventListener("click", () => this.#refresh());
+    const exit = this.#element("exit");
+    exit.addEventListener("click", () => this.#exit());
+    window.addEventListener("focus", () => this.#refresh());
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) this.#refresh();
+    });
+    const scene = this.#element("scene");
+    scene.addEventListener("animationend", () => { delete scene.dataset.event; });
+    this.#restorePending();
+    this.#refresh();
+  }
+
+  static Boot() {
+    const controller = new UiController();
+    controller.start();
+  }
+}
+
+UiController.Boot();

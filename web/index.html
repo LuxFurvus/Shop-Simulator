@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="session-token" content="SESSION_TOKEN_PLACEHOLDER">
+  <meta name="theme-color" content="#f4f1e8">
+  <title>Ларёк · Shop Simulator</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%233e5946'/%3E%3Ctext x='12' y='46' font-size='42'%3EЛ%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/ui.js"></script>
+</head>
+<body>
+  <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="bread-icon" viewBox="0 0 100 100"><path d="M15 73V45C4 25 26 9 42 20c17-17 48-4 44 16 11 9 7 27-1 29v18H15Z" fill="#d9a15c"/><path d="M25 72V46c-8-12 3-18 15-13 16-16 35-4 32 10 8 5 10 13 3 18v11Z" fill="#f6d798"/><path d="m42 36-5 19m22-21-5 19" stroke="#c48a4d" stroke-width="5" stroke-linecap="round"/></symbol>
+    <symbol id="milk-icon" viewBox="0 0 100 100"><path d="m30 27 10-15h26l8 15v58H26V35Z" fill="#f5faf5" stroke="#a8bfba" stroke-width="3"/><path d="M40 12v17h34M26 38h48v31H26" fill="#80a9a2"/><path d="m26 35 14-6m26-17v17" fill="none" stroke="#a8bfba" stroke-width="3"/><path d="M50 44c-3 6-10 12-10 17a10 10 0 0 0 20 0c0-5-7-11-10-17Z" fill="#f5faf5"/></symbol>
+    <symbol id="water-icon" viewBox="0 0 100 100"><path d="M39 12h22v15c0 10 14 16 14 29v26c0 6-50 6-50 0V56c0-13 14-19 14-29Z" fill="#c3e1df" stroke="#7caaa9" stroke-width="3"/><path d="M38 10h24v13H38Z" fill="#668e99"/><path d="M26 52h48v23H26Z" fill="#7ba8b0"/><path d="M51 55c-2 4-7 8-7 11a7 7 0 0 0 14 0c0-3-5-7-7-11Z" fill="#e6f4ed"/><path d="M34 39v7" stroke="#f5faf5" stroke-width="5" stroke-linecap="round"/></symbol>
+    <symbol id="person-icon" viewBox="0 0 100 130"><circle cx="50" cy="25" r="19" fill="#d9aa84"/><path d="M31 23c-4-27 43-29 39 2l-8-12-31 10Z" fill="#614b40"/><path d="M17 98V70c0-27 66-27 66 0v28Z" fill="#6b8774"/><path d="M34 96v29m31-29v29" stroke="#46534a" stroke-width="15"/><path d="m21 70-8 35m65-35 8 30" stroke="#d9aa84" stroke-width="12" stroke-linecap="round"/></symbol>
+    <symbol id="truck-icon" viewBox="0 0 150 100"><path d="M9 19h82v55H9Z" fill="#bc7955"/><path d="M91 38h27l23 23v13H91Z" fill="#d1aa76"/><path d="M101 45h14l14 15h-28Z" fill="#d8e8df"/><path d="M8 74h136" stroke="#5f6857" stroke-width="7"/><circle cx="34" cy="78" r="12" fill="#4c574b"/><circle cx="116" cy="78" r="12" fill="#4c574b"/><path d="M29 39h42m-42 9h28" stroke="#e9c5a0" stroke-width="4" stroke-linecap="round"/></symbol>
+  </svg>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Shop Simulator, главная"><span class="brand-mark">Л</span><span>shop simulator<small>Большое дело начинается с малого</small></span></a>
+      <div class="top-actions"><span class="local-label"><i></i> Локальная игра</span><button id="exit" class="button quiet" type="button">Выйти <span aria-hidden="true">↗</span></button></div>
+    </header>
+    <main>
+      <div class="page-heading"><div><p class="eyebrow">ВАША ПЕРВАЯ ТОРГОВАЯ ТОЧКА</p><h1>Дела у прилавка</h1><p class="subtitle">Принимайте поставки, обслуживайте покупателей и растите.</p></div><span id="day" class="day-chip">День 1</span></div>
+      <section class="metrics" aria-label="Показатели ларька">
+        <article class="metric"><span>Деньги в кассе</span><strong id="cash">—</strong><small>Обновляются после сохранения</small></article>
+        <article class="metric"><span>Место на складе</span><strong id="capacity">— / 100 <em>ед.</em></strong><progress id="capacity-bar" max="100" value="0" aria-label="Заполненность склада"></progress></article>
+        <article class="metric"><span>Выручка за всё время</span><strong id="revenue">—</strong><small>Только проведённые продажи</small></article>
+      </section>
+      <div id="notice" class="notice" role="status" aria-live="polite">Загружаем ваше сохранение…</div>
+      <div class="recovery"><button id="retry" class="button secondary" type="button" hidden>Повторить тот же запрос</button><button id="refresh" class="button quiet" type="button">Обновить состояние ↻</button></div>
+      <div class="play-layout">
+        <section class="scene-card" aria-labelledby="scene-title">
+          <div class="section-heading"><div><p class="eyebrow">ОТКРЫТО ДЛЯ ПОКУПАТЕЛЕЙ</p><h2 id="scene-title">Ваш ларёк</h2></div><span class="tag">Первая глава</span></div>
+          <div id="scene" class="scene">
+            <div class="scene-sun"></div><div class="scene-cloud cloud-one"></div><div class="scene-cloud cloud-two"></div>
+            <div class="storefront"><div class="store-sign">У ДОМА <span>хлеб · молоко · вода</span></div><div class="awning"></div><div class="store-window"><div class="shelf-products" id="shelf-products"><span>Загружаем товары…</span></div><div class="shelf-edge"></div></div><div class="counter-front"><span>Свежие продукты. Каждый день.</span></div></div>
+            <div class="supplier"><svg role="img" aria-label="Поставщик"><use href="#truck-icon"></use></svg><span>Поставщик</span></div>
+            <div class="customer"><svg role="img" aria-label="Покупатель"><use href="#person-icon"></use></svg><span>Покупатель</span></div>
+          </div>
+          <div class="scene-caption"><span class="open-dot"></span><p id="scene-caption">Полки пока пусты. Начните с небольшой поставки.</p></div>
+          <div class="stock-cards" id="stock-cards" aria-label="Товары и цены"></div>
+        </section>
+        <aside class="action-panel" aria-label="Действия игрока">
+          <form id="supply-form" class="action-card"><div class="action-title"><span class="action-symbol">↓</span><div><p class="eyebrow">ПОПОЛНИТЬ ПОЛКИ</p><h2>Принять поставку</h2></div></div><p class="help">Оплата и товар проводятся вместе. Один заказ — один товар.</p><label for="supply-product">Товар</label><select id="supply-product" name="productId" required disabled></select><label for="supply-quantity">Количество, ед.</label><input id="supply-quantity" name="quantity" type="number" min="1" max="2147483647" step="1" value="10" inputmode="numeric" required disabled><p class="price-hint" id="supply-price">Закупочная цена: —</p><button class="button primary" type="submit" disabled>Принять поставку <span aria-hidden="true">↓</span></button></form>
+          <form id="sale-form" class="action-card"><div class="action-title"><span class="action-symbol warm">↗</span><div><p class="eyebrow">ЗАПРОС ПОКУПАТЕЛЯ</p><h2>Обслужить покупателя</h2></div></div><p class="help">Выберите товар и количество, за которым пришёл покупатель.</p><label for="sale-product">Товар</label><select id="sale-product" name="productId" required disabled></select><label for="sale-quantity">Количество, ед.</label><input id="sale-quantity" name="quantity" type="number" min="1" max="2147483647" step="1" value="3" inputmode="numeric" required disabled><p class="price-hint" id="sale-price">Розничная цена: —</p><button class="button secondary" type="submit" disabled>Обслужить <span aria-hidden="true">↗</span></button></form>
+        </aside>
+      </div>
+      <section class="history-card" aria-labelledby="history-title"><div class="section-heading"><div><p class="eyebrow">КАЖДОЕ ДЕЙСТВИЕ НА ВИДУ</p><h2 id="history-title">Последние операции</h2></div><span class="tag">До 20 записей</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="История операций с горизонтальной прокруткой"><table><thead><tr><th>№ / день</th><th>Операция</th><th>Товар и цена</th><th>Сумма</th><th>Касса до → после</th><th>Остаток до → после</th></tr></thead><tbody id="operations"><tr><td colspan="6">Загружаем историю…</td></tr></tbody></table></div><p class="table-note">Точка: ларёк № 1. История сохраняется целиком. Начальный капитал не входит в выручку; отказ покупателю не меняет кассу и остатки.</p></section>
+      <section class="development" aria-labelledby="development-title"><div class="section-heading"><div><p class="eyebrow">ДАЛЬШЕ — БОЛЬШЕ</p><h2 id="development-title">От ларька к торговой сети</h2></div><span class="tag">В следующих шагах</span></div><p class="help">Сейчас доступны ручные поставки и продажи. Завершение дня, аренда 50 ₽/день и развитие появятся позже.</p><div id="development-stages" class="development-stages"></div></section>
+    </main>
+    <footer><span>Shop Simulator · Шаг 1</span><span>Прогресс сохраняется рядом с приложением · Закрытие вкладки не завершает игру</span></footer>
+  </div>
+</body>
+</html>
