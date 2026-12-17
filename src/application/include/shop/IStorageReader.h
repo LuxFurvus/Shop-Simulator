@@ -4,6 +4,8 @@
 namespace shop {
 class IStorageReader {
 public:
+    virtual AdaptationSnapshot LoadAdaptation(std::int64_t pointId) = 0;
+    virtual std::vector<DemandDay> ReadAdaptationDay(std::int64_t day, std::int64_t pointId) = 0;
     virtual ~IStorageReader() = default;
     virtual void BeginRead() = 0;
     virtual void Rollback() noexcept = 0;

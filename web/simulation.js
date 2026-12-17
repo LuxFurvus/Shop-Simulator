@@ -1,10 +1,13 @@
 import { MoneyFormatter } from "/assets/money.js";
+import { AdaptationUi } from "/assets/adaptation.js";
 
 export class SimulationUi {
   #api;
   #submit;
   #activity;
   #refresh;
+  #showSales;
+  #showOperation;
   #state = null;
   #job = null;
   #views = new Map();
@@ -218,6 +221,7 @@ export class SimulationUi {
         const line = this.#make("p", "help", "Автозакупки в этот день не запускались.");
         container.append(line);
       }
+      AdaptationUi.RenderDay(container, summary.adaptation, this.#showSales, this.#showOperation);
     } catch (error) {
       if (this.#observing && run === this.#summaryRun) this.#text("day-summary-status", error.message);
     }
@@ -294,11 +298,13 @@ export class SimulationUi {
     this.#controls();
   }
 
-  constructor(api, submit, activity, refresh) {
+  constructor(api, submit, activity, refresh, showSales, showOperation) {
     this.#api = api;
     this.#submit = submit;
     this.#activity = activity;
     this.#refresh = refresh;
+    this.#showSales = showSales;
+    this.#showOperation = showOperation;
   }
 
   start() {

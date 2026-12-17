@@ -93,13 +93,17 @@ add_library(Automation STATIC src/automation/Automation.cpp)
 target_include_directories(Automation PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/automation/include")
 target_link_libraries(Automation PUBLIC Contracts)
 
+add_library(Adaptation STATIC src/adaptation/Adaptation.cpp)
+target_include_directories(Adaptation PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/adaptation/include")
+target_link_libraries(Adaptation PUBLIC Contracts)
+
 add_library(Application STATIC src/application/Application.cpp
     src/application/SimulationApplication.cpp src/application/SimulationWorker.cpp src/application/DayProcessor.cpp)
 add_library(Reporting STATIC src/reporting/Reporting.cpp)
 target_include_directories(Reporting PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/reporting/include")
 target_link_libraries(Reporting PUBLIC Contracts)
 target_include_directories(Application PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/application/include")
-target_link_libraries(Application PUBLIC Contracts PRIVATE Catalog TradeRules Ledger Reporting Simulation Automation Development Threads::Threads)
+target_link_libraries(Application PUBLIC Contracts PRIVATE Catalog TradeRules Ledger Reporting Simulation Automation Adaptation Development Threads::Threads)
 
 add_library(StorageSqlite STATIC
     src/storage_sqlite/StorageSqlite.cpp
@@ -108,6 +112,7 @@ add_library(StorageSqlite STATIC
     src/storage_sqlite/SqliteConnection.cpp
     src/storage_sqlite/Schema.cpp)
 target_sources(StorageSqlite PRIVATE src/storage_sqlite/SimulationSchema.cpp src/storage_sqlite/SimulationStorage.cpp src/storage_sqlite/NetworkSchema.cpp src/storage_sqlite/NetworkStorage.cpp)
+target_sources(StorageSqlite PRIVATE src/storage_sqlite/AdaptationSchema.cpp src/storage_sqlite/AdaptationStorage.cpp)
 target_include_directories(StorageSqlite PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/storage_sqlite/include")
 target_link_libraries(StorageSqlite PUBLIC Application PRIVATE SQLite::SQLite3)
 
@@ -125,6 +130,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/web/operation_view.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/simulation.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/network.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/adaptation.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/scene.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/index.html" SHOP_HTML)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/style.css" SHOP_CSS)
@@ -134,6 +141,8 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/money.js" SHOP_MONEY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/operation_view.js" SHOP_OPERATION_VIEW)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/simulation.js" SHOP_SIMULATION)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/network.js" SHOP_NETWORK)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/adaptation.js" SHOP_ADAPTATION)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/scene.js" SHOP_SCENE)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js" SHOP_UI)
 configure_file(src/web_assets/WebAssets.cpp.in generated/WebAssets.cpp @ONLY)
 add_library(WebAssets STATIC "${CMAKE_CURRENT_BINARY_DIR}/generated/WebAssets.cpp")
@@ -154,7 +163,7 @@ target_link_libraries(ShopSimulator PRIVATE WindowsHost)
 # Retain the project's sole global main() while launching without a console window.
 target_link_options(ShopSimulator PRIVATE /ENTRY:mainCRTStartup)
 
-foreach(SHOP_TARGET IN ITEMS Catalog TradeRules Development Ledger Reporting Simulation Automation Application StorageSqlite JsonCodec WebAssets HttpServer WindowsHost ShopSimulator)
+foreach(SHOP_TARGET IN ITEMS Catalog TradeRules Development Ledger Reporting Simulation Automation Adaptation Application StorageSqlite JsonCodec WebAssets HttpServer WindowsHost ShopSimulator)
     target_compile_options(${SHOP_TARGET} PRIVATE /utf-8 /W4 /permissive-)
 endforeach()
 

@@ -97,6 +97,10 @@ void StorageSqlite::SaveState(const GameState& state)
             item.Bind(3, product.retailPrice);
             item.Bind(4, product.stock);
             item.Done();
+            SqliteStatement demand(*connection_, "INSERT OR IGNORE INTO demand_parameters VALUES(?,?,10.0,1.0,0,0)");
+            demand.Bind(1, point.id);
+            demand.Bind(2, product.id);
+            demand.Done();
         }
         for (const auto& rule : point.rules) {
             SqliteStatement item(*connection_, "INSERT INTO automation_rules VALUES(?,?,?,?,?) ON CONFLICT(point_id,product_id) DO UPDATE SET enabled=excluded.enabled,threshold=excluded.threshold,target=excluded.target");

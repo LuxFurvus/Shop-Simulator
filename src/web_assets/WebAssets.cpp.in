@@ -29,6 +29,12 @@ WebAsset WebAssets::Find(const std::string& path)
     } else if (path == "/assets/network.js") {
         asset.contentType = "text/javascript; charset=utf-8";
         asset.content = R"SHOPNETWORK(@SHOP_NETWORK@)SHOPNETWORK";
+    } else if (path == "/assets/adaptation.js") {
+        asset.contentType = "text/javascript; charset=utf-8";
+        asset.content = R"SHOPADAPTATION(@SHOP_ADAPTATION@)SHOPADAPTATION";
+    } else if (path == "/assets/scene.js") {
+        asset.contentType = "text/javascript; charset=utf-8";
+        asset.content = R"SHOPSCENE(@SHOP_SCENE@)SHOPSCENE";
     } else if (path == "/assets/ui.js") {
         asset.contentType = "text/javascript; charset=utf-8";
         asset.content = R"SHOPUI(@SHOP_UI@)SHOPUI";

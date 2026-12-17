@@ -123,6 +123,19 @@ std::int64_t SqliteStatement::Integer(int column) const
     return sqlite3_column_int64(handle_, column);
 }
 
+void SqliteStatement::BindReal(int index, double value)
+{
+    const int result = sqlite3_bind_double(handle_, index, value);
+    if (result != SQLITE_OK) throw std::runtime_error("Не удалось записать параметр адаптации.");
+}
+
+double SqliteStatement::Real(int column) const
+{
+    const int type = sqlite3_column_type(handle_, column);
+    if (type != SQLITE_FLOAT && type != SQLITE_INTEGER) throw std::runtime_error("Некорректное число в параметрах адаптации.");
+    return sqlite3_column_double(handle_, column);
+}
+
 std::string SqliteStatement::Text(int column) const
 {
     const auto* text = sqlite3_column_text(handle_, column);

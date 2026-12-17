@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace shop {
-enum class CommandType { Supply, Sale, Withdraw, Price, EndDay, Automation, Simulation, Upgrade, OpenPoint, Transfer };
+enum class CommandType { Supply, Sale, Withdraw, Price, EndDay, Automation, Simulation, Upgrade, OpenPoint, Transfer, Adaptation, ResetAdaptation };
 enum class OperationType { Opening, Supply, Sale, Unfulfilled, Withdrawal, PriceChange, RentAccrued, DebtPayment, DayClosed, AutoSupplyRejected, AutomationRuleChanged, PointUpgraded, ExpansionExpense, PointOpened, TransferOut, TransferIn, NetworkStageChanged, NetworkDayClosed };
 
 struct AutomationRule {
@@ -38,6 +38,63 @@ struct Product {
     std::int64_t purchasePrice = 0;
     std::int64_t retailPrice = 0;
     std::int64_t stock = 0;
+};
+
+struct DemandParameters {
+    double average = 10.0;
+    double coefficient = 1.0;
+    std::int64_t suitableDays = 0;
+    std::int64_t lastDay = 0;
+};
+
+struct DemandWeight {
+    std::string productId;
+    double weight = 1.0;
+    double probability = 0.0;
+    double expectedRequests = 0.0;
+};
+
+struct DemandDay {
+    std::int64_t day = 0;
+    std::int64_t pointId = 0;
+    std::string productId;
+    std::string productName;
+    bool enabled = false;
+    std::string algorithm;
+    std::int64_t manualSales = 0;
+    std::int64_t simulatedSales = 0;
+    std::int64_t sales = 0;
+    std::int64_t requests = 0;
+    std::int64_t startingStock = 0;
+    std::int64_t exhaustedOperationId = 0;
+    bool suitable = false;
+    std::string reason;
+    DemandWeight applied;
+    DemandParameters before;
+    DemandParameters after;
+};
+
+struct DemandItem {
+    std::int64_t pointId = 0;
+    std::string productId;
+    std::string productName;
+    DemandParameters parameters;
+    DemandWeight next;
+    std::optional<DemandDay> latest;
+};
+
+struct AdaptationSnapshot {
+    bool enabled = false;
+    std::int64_t revision = 0;
+    std::int64_t pointId = 0;
+    std::vector<DemandItem> items;
+};
+
+struct AdaptationCommand {
+    std::string id;
+    std::int64_t pointId = 1;
+    bool enabled = false;
+    bool reset = false;
 };
 
 enum class DevelopmentStage { Kiosk, Store, Network };
@@ -180,6 +237,7 @@ struct NetworkDecision {
 };
 
 struct DaySummary {
+    std::vector<DemandDay> adaptation;
     std::int64_t expansion = 0;
     std::int64_t day = 1;
     std::int64_t pointId = 1;

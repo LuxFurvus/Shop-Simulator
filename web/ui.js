@@ -4,6 +4,8 @@ import { MoneyFormatter } from "/assets/money.js";
 import { OperationView } from "/assets/operation_view.js";
 import { SimulationUi } from "/assets/simulation.js";
 import { NetworkUi } from "/assets/network.js";
+import { AdaptationUi } from "/assets/adaptation.js";
+import { SceneEvents } from "/assets/scene.js";
 
 class UiController {
   #api;
@@ -11,6 +13,8 @@ class UiController {
   #selectedPoint = 1;
   #accounting;
   #simulation;
+  #adaptation;
+  #scene;
   #simulationActive = false;
   #state = null;
   #pending = null;
@@ -70,6 +74,7 @@ class UiController {
     this.#accounting.setBlocked(blocked);
     this.#accounting.setActive(running);
     this.#simulation.setBlocked(blocked);
+    this.#adaptation.setBlocked(blocked);
     const switchBlocked = this.#busy || this.#refreshing || !running || this.#pending !== null || this.#state === null;
     this.#network.setBlocked(blocked, switchBlocked);
     const exit = this.#element("exit");
@@ -388,7 +393,8 @@ class UiController {
       const validSimulation = pending.path === "/api/simulation" && Number.isInteger(pending.command.expectedDay) && Number.isInteger(pending.command.days);
       const validRule = pending.path === "/api/automation" && typeof pending.command.productId === "string" && typeof pending.command.enabled === "boolean" && Number.isInteger(pending.command.pointId) && Number.isInteger(pending.command.threshold) && Number.isInteger(pending.command.target);
       const validDevelopment = pending.path === "/api/development/upgrade" || pending.path === "/api/development/open-point" || pending.path === "/api/transfer";
-      if ((validTrade || validWithdraw || validPrice || validDay || validSimulation || validRule || validDevelopment) && typeof pending.command.id === "string") {
+      const validAdaptation = pending.path === "/api/adaptation/reset" || (pending.path === "/api/adaptation" && typeof pending.command.enabled === "boolean");
+      if ((validTrade || validWithdraw || validPrice || validDay || validSimulation || validRule || validDevelopment || validAdaptation) && typeof pending.command.id === "string") {
         if (!validDay && !validSimulation && pending.command.pointId === undefined) pending.command.pointId = 1;
         if (!validDay && !validSimulation) {
           this.#selectedPoint = pending.command.pointId;
@@ -408,6 +414,8 @@ class UiController {
     const head = operations.length === 0 ? "0" : operations[0].id;
     this.#accounting.updateState(state, head);
     this.#simulation.updateState(state);
+    this.#adaptation.updateState(state);
+    this.#scene.observe(state, operations);
     return true;
   }
 
@@ -515,13 +523,18 @@ class UiController {
       if (applied && response.accepted && pending.path === "/api/price") {
         this.#accounting.confirmPrice(pending.command.productId, pending.command.retailPrice);
       }
-      this.#notice(response.message, response.accepted ? "success" : "error");
       const trade = pending.path === "/api/supply" || pending.path === "/api/sale";
-      if (applied && animate && trade) {
-        const scene = this.#element("scene");
-        const kind = pending.path === "/api/supply" ? "supply" : "sale";
-        scene.dataset.event = response.accepted ? kind : "unfulfilled";
-        this.#text("scene-caption", response.message);
+      let message = response.message;
+      if (trade && response.accepted) {
+        for (const operation of response.operations) {
+          if (operation.id !== response.operationId) continue;
+          const amount = MoneyFormatter.Amount(operation.total);
+          message = `${response.message} ${operation.productName}: ${operation.quantity} ед., ${amount}.`;
+        }
+      }
+      this.#notice(message, response.accepted ? "success" : "error");
+      if (applied && animate && trade && !response.accepted && pending.path === "/api/sale") {
+        this.#scene.refused(response.operationId, response.message);
       }
     } catch (error) {
       if (error.definite) {
@@ -542,6 +555,8 @@ class UiController {
     this.#busy = true;
     this.#lifecycle = "closing";
     this.#simulation.close();
+    this.#adaptation.close();
+    this.#scene.close();
     this.#newSyncCycle();
     this.#showExitState();
     try {
@@ -589,9 +604,13 @@ class UiController {
   constructor() {
     const meta = document.querySelector('meta[name="session-token"]');
     this.#api = new ApiClient(meta.content);
+    this.#scene = new SceneEvents(this.#api);
     this.#network = new NetworkUi(this.#api, (path, command) => this.#queue(path, command), point => this.#switchPoint(point));
     this.#accounting = new AccountingUi(this.#api, (path, command) => this.#queue(path, command), () => this.#requestResync());
-    this.#simulation = new SimulationUi(this.#api, (path, command) => this.#queue(path, command), active => this.#simulationActivity(active), () => this.#refresh(false));
+    this.#adaptation = new AdaptationUi(this.#api, (path, command) => this.#queue(path, command));
+    const showSales = (day, pointId, productId) => this.#accounting.showSales(day, pointId, productId);
+    const showOperation = id => this.#accounting.showJournal(id);
+    this.#simulation = new SimulationUi(this.#api, (path, command) => this.#queue(path, command), active => this.#simulationActivity(active), () => this.#refresh(false), showSales, showOperation);
   }
 
 
@@ -600,6 +619,7 @@ class UiController {
   start() {
     this.#accounting.start();
     this.#network.start();
+    this.#adaptation.start();
     for (const kind of ["supply", "sale"]) {
       const form = this.#element(`${kind}-form`);
       form.addEventListener("submit", event => this.#submit(kind, event));

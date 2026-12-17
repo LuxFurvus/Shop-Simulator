@@ -196,6 +196,14 @@ void HttpServerState::Configure()
         response.set_content(body, "application/json; charset=utf-8");
     });
     server_.Post("/api/automation", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Automation); });
+    server_.Get("/api/adaptation", [this](const httplib::Request& request, httplib::Response& response) {
+        const auto point = PointParameter(request, 1);
+        const auto snapshot = application_.AdaptationState(point);
+        const auto body = JsonCodec::Adaptation(snapshot);
+        response.set_content(body, "application/json; charset=utf-8");
+    });
+    server_.Post("/api/adaptation", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Adaptation); });
+    server_.Post("/api/adaptation/reset", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::ResetAdaptation); });
     server_.Post("/api/exit", [this](const httplib::Request&, httplib::Response& response) {
         application_.RequestStop();
         response.status = 200;
@@ -342,6 +350,10 @@ void HttpServerState::Action(const httplib::Request& request, httplib::Response&
             result = application_.Execute(command);
         } else if (type == CommandType::Automation) {
             const auto command = JsonCodec::DecodeAutomation(request.body);
+            result = application_.Execute(command);
+        } else if (type == CommandType::Adaptation || type == CommandType::ResetAdaptation) {
+            const bool reset = type == CommandType::ResetAdaptation;
+            const auto command = JsonCodec::DecodeAdaptation(request.body, reset);
             result = application_.Execute(command);
         } else {
             const auto command = JsonCodec::DecodeDevelopment(request.body, type);

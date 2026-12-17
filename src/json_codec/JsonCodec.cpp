@@ -17,6 +17,9 @@ public:
 
 class JsonBuilder {
 public:
+    static nlohmann::json DemandParametersValue(const DemandParameters& parameters);
+    static nlohmann::json DemandWeightValue(const DemandWeight& weight);
+    static nlohmann::json DemandDayValue(const DemandDay& day);
     static std::string OperationName(OperationType type);
     static nlohmann::json JournalValue(const JournalEntry& entry);
     static nlohmann::json JournalEntries(const std::vector<JournalEntry>& entries);
@@ -371,6 +374,88 @@ std::string JsonCodec::Summary(const DaySummary& summary)
     }
     json["products"] = products;
     json["automation"] = JsonBuilder::Operations(summary.automation);
+    auto adaptation = nlohmann::json::array();
+    for (const auto& day : summary.adaptation) {
+        const auto item = JsonBuilder::DemandDayValue(day);
+        adaptation.push_back(item);
+    }
+    json["adaptation"] = adaptation;
+    return json.dump();
+}
+
+nlohmann::json JsonBuilder::DemandParametersValue(const DemandParameters& parameters)
+{
+    nlohmann::json json;
+    json["average"] = parameters.average;
+    json["coefficient"] = parameters.coefficient;
+    json["suitableDays"] = std::to_string(parameters.suitableDays);
+    json["lastDay"] = parameters.lastDay;
+    return json;
+}
+
+nlohmann::json JsonBuilder::DemandWeightValue(const DemandWeight& weight)
+{
+    nlohmann::json json;
+    json["weight"] = weight.weight;
+    json["probability"] = weight.probability;
+    json["expectedRequests"] = weight.expectedRequests;
+    return json;
+}
+
+nlohmann::json JsonBuilder::DemandDayValue(const DemandDay& day)
+{
+    nlohmann::json json;
+    json["day"] = day.day;
+    json["pointId"] = day.pointId;
+    json["productId"] = day.productId;
+    json["productName"] = day.productName;
+    json["enabled"] = day.enabled;
+    json["algorithm"] = day.algorithm;
+    json["manualSales"] = std::to_string(day.manualSales);
+    json["simulatedSales"] = std::to_string(day.simulatedSales);
+    json["sales"] = std::to_string(day.sales);
+    json["requests"] = day.requests;
+    json["startingStock"] = day.startingStock;
+    json["exhaustedOperationId"] = std::to_string(day.exhaustedOperationId);
+    json["suitable"] = day.suitable;
+    json["reason"] = day.reason;
+    json["applied"] = DemandWeightValue(day.applied);
+    json["before"] = DemandParametersValue(day.before);
+    json["after"] = DemandParametersValue(day.after);
+    return json;
+}
+
+AdaptationCommand JsonCodec::DecodeAdaptation(const std::string& body, bool reset)
+{
+    const std::size_t count = reset ? 2 : 3;
+    const auto json = JsonInput::Object(body, count);
+    AdaptationCommand command;
+    command.id = JsonInput::String(json, "id");
+    command.pointId = JsonInput::Integer(json, "pointId");
+    command.reset = reset;
+    if (!reset) command.enabled = JsonInput::Boolean(json, "enabled");
+    return command;
+}
+
+std::string JsonCodec::Adaptation(const AdaptationSnapshot& snapshot)
+{
+    nlohmann::json json;
+    json["enabled"] = snapshot.enabled;
+    json["revision"] = std::to_string(snapshot.revision);
+    json["pointId"] = snapshot.pointId;
+    auto items = nlohmann::json::array();
+    for (const auto& item : snapshot.items) {
+        nlohmann::json row;
+        row["pointId"] = item.pointId;
+        row["productId"] = item.productId;
+        row["productName"] = item.productName;
+        row["parameters"] = JsonBuilder::DemandParametersValue(item.parameters);
+        row["next"] = JsonBuilder::DemandWeightValue(item.next);
+        row["latest"] = nullptr;
+        if (item.latest) row["latest"] = JsonBuilder::DemandDayValue(*item.latest);
+        items.push_back(row);
+    }
+    json["items"] = items;
     return json.dump();
 }
 

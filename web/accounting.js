@@ -589,6 +589,20 @@ export class AccountingUi {
 
   showJournal(id) { this.#detail(id); }
 
+  showSales(day, pointId, productId) {
+    const form = this.#element("journal-filter");
+    const values = { search: "", type: "sale", productId, fromDay: day, toDay: day, pointId, source: "", sort: "order", direction: "asc" };
+    for (const [key, value] of Object.entries(values)) {
+      const input = form.elements.namedItem(key);
+      input.value = value;
+    }
+    this.#apply("journal");
+    form.scrollIntoView({ block: "start", behavior: "auto" });
+    const heading = this.#element("journal-title");
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
+
   setBlocked(blocked) {
     if (this.#blocked === blocked) return;
     this.#blocked = blocked;

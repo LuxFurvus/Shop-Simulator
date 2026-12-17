@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 #include <shop/StateModel.h>
+#include <shop/Adaptation.h>
 
 namespace shop {
 void DayProcessor::Trade(IStorage& storage, GameState& state, const TradeCommand& command, const std::string& source)
@@ -55,9 +56,13 @@ SimulationJob DayProcessor::Run(IStorage& storage, const SimulationJob& job)
             StateModel::Store(state);
         }
         auto random = storage.LoadRandom();
+        std::vector<DemandDay> learning;
         for (const auto& point : points) {
             StateModel::Select(state, point.id);
-            const auto customers = Simulation::Customers(state.products, random);
+            const auto snapshot = storage.LoadAdaptation(point.id);
+            const auto weights = Adaptation::Weights(snapshot);
+            const auto startingProducts = state.products;
+            const auto customers = Simulation::Customers(state.products, random, snapshot.enabled, weights);
             for (const auto& productId : customers.products) {
                 TradeCommand command;
                 command.id = commandId;
@@ -68,6 +73,21 @@ SimulationJob DayProcessor::Run(IStorage& storage, const SimulationJob& job)
                 Trade(storage, state, command, "simulation");
             }
             random = customers.random;
+            auto facts = storage.DaySales(day, point.id);
+            for (auto& fact : facts) {
+                fact.enabled = snapshot.enabled;
+                fact.algorithm = snapshot.enabled ? "mt19937_64-weighted53-v1" : "mt19937_64-fisher-yates-v1";
+                for (const auto& product : startingProducts) {
+                    if (product.id == fact.productId) fact.startingStock = product.stock;
+                }
+                for (const auto& item : snapshot.items) {
+                    if (item.productId == fact.productId) fact.before = item.parameters;
+                }
+                for (const auto& weight : weights) {
+                    if (weight.productId == fact.productId) fact.applied = weight;
+                }
+                learning.push_back(fact);
+            }
             StateModel::Store(state);
         }
         for (const auto& point : points) {
@@ -88,6 +108,10 @@ SimulationJob DayProcessor::Run(IStorage& storage, const SimulationJob& job)
             decision.state.completedDays = state.completedDays;
             state = decision.state;
             StateModel::Store(state);
+        }
+        for (const auto& facts : learning) {
+            const auto result = Adaptation::Learn(facts);
+            storage.SaveAdaptationDay(result);
         }
         StateModel::Select(state, 1);
         Operation closed;

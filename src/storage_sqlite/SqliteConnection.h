@@ -34,6 +34,8 @@ public:
     SqliteStatement& operator=(const SqliteStatement&) = delete;
     void Bind(int index, std::int64_t value);
     void Bind(int index, const std::string& value);
+    void BindReal(int index, double value);
+    double Real(int column) const;
     bool Row();
     void Done();
     std::int64_t Integer(int column) const;

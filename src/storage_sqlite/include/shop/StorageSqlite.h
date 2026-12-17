@@ -13,11 +13,17 @@ private:
     bool reader_ = false;
 private:
     explicit StorageSqlite(const std::filesystem::path& path);
+    static DemandDay ReadDemandDay(SqliteStatement& query);
     void FillJournalSources(JournalEntry& entry, bool details);
     void Initialize(const GameState& initial, const Operation& opening, const RandomState& random);
     void LoadSummaryProducts(DaySummary& summary);
     static SimulationJob ReadJob(SqliteStatement& statement);
 public:
+    AdaptationSnapshot LoadAdaptation(std::int64_t pointId) override;
+    std::vector<DemandDay> ReadAdaptationDay(std::int64_t day, std::int64_t pointId) override;
+    std::vector<DemandDay> DaySales(std::int64_t day, std::int64_t pointId) override;
+    void SaveAdaptationDay(const DemandDay& result) override;
+    void ChangeAdaptation(const AdaptationCommand& command, std::int64_t day) override;
     StorageSqlite(const std::filesystem::path& path, const GameState& initial, const Operation& opening, const RandomState& random);
     ~StorageSqlite() override;
     void Checkpoint();

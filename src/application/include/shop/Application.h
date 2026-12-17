@@ -22,6 +22,8 @@ private:
     static void CheckRevision(const GameState& state, const std::optional<std::int64_t>& expected);
     static void AddEffects(std::vector<Operation>& operations);
 public:
+    AdaptationSnapshot AdaptationState(std::int64_t pointId);
+    CommandResponse Execute(const AdaptationCommand& command);
     explicit Application(IStorage& storage);
     ~Application();
     StateSnapshot State(std::int64_t pointId);

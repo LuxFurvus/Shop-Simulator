@@ -57,7 +57,7 @@
       </div>
       <section class="account-actions" aria-label="Управление деньгами">
         <form id="withdraw-form" class="action-card"><p class="eyebrow">ЛИЧНЫЕ ДЕНЬГИ</p><h2>Забрать из кассы</h2><label for="withdraw-amount">Сумма, ₽</label><input data-mutation id="withdraw-amount" type="text" inputmode="decimal" placeholder="100,00" required disabled><p class="help">Можно забрать любую доступную сумму. Обратно вложить деньги пока нельзя.</p><button data-mutation class="button secondary" type="submit" disabled>В личный кошелёк</button></form>
-        <div class="action-card"><p class="eyebrow">РАСЧЁТ ДНЯ</p><h2>Покупатели и аренда</h2><p class="help">Общий день рассчитывает все точки: автозакупки → по 10 запросов на каждый товар каждой точки → аренда. Отрицательная касса означает задолженность.</p><button data-mutation id="end-day" class="button primary" type="button" disabled>Завершить день</button><p id="completed-days" class="help">Завершённых дней: —</p></div>
+        <div class="action-card"><p class="eyebrow">РАСЧЁТ ДНЯ</p><h2>Покупатели и аренда</h2><p class="help">Общий день: автозакупки → покупатели → аренда → обучение. В каждой точке 10 × число товаров запросов. При выключенной адаптации — ровно по 10 на товар, при включённой — выбор по весам. Отрицательная касса означает задолженность.</p><button data-mutation id="end-day" class="button primary" type="button" disabled>Завершить день</button><p id="completed-days" class="help">Завершённых дней: —</p></div>
       </section>
       <section class="history-card" aria-labelledby="automation-title">
         <div class="section-heading"><div><p class="eyebrow">ТОВАРЫ НА ПОЛКАХ</p><h2 id="automation-title">Автозакупки</h2></div><span class="tag">Одна попытка за день</span></div>
@@ -71,6 +71,14 @@
         <div class="simulation-progress"><progress id="simulation-progress" max="1" value="0" aria-label="Завершённые дни симуляции"></progress><p id="simulation-status" role="status">Получаем статус задания…</p><button id="simulation-stop" class="button secondary" type="button" disabled>Остановить после текущего дня</button><p id="simulation-error" class="danger-text" role="status"></p></div>
         <p class="table-note">Во время расчёта ручные изменения заблокированы. Таблицы, отчёты и сверка доступны. Закрытие вкладки не останавливает пакет; после аварийного закрытия программы сохраняются только завершённые расчёты дней.</p>
       </section>
+      <section class="history-card" aria-labelledby="adaptation-title">
+        <div class="section-heading"><div><p class="eyebrow">ДАННЫЕ МЕНЯЮТ СПРОС</p><h2 id="adaptation-title">Адаптация спроса</h2></div><span class="tag">Отдельно для каждой точки</span></div>
+        <div class="adaptation-actions"><button id="adaptation-toggle" data-mutation class="button primary" type="button" aria-pressed="false" disabled>Включить адаптацию всей сети</button><button id="adaptation-reset" data-mutation class="button secondary" type="button" disabled>Сбросить адаптацию всей сети</button></div>
+        <p id="adaptation-status" class="table-note" role="status">Получаем сохранённые параметры…</p><p id="adaptation-error" class="table-note danger-text" role="status"></p>
+        <details class="adaptation-help"><summary>Как продажи меняют поведение покупателей</summary><p>Среднее начинается с 10. После подходящего дня: новое среднее = 0,8 × прежнее + 0,2 × продажи дня. Учитываются ручные продажи и покупки симуляции. Изменение цены само по себе спрос не меняет.</p><p>До трёх подходящих дней коэффициент равен 1; затем — среднее / 10 с ограничением 0,5–2. Подходящие дни могут идти с перерывами. Проверяем запас после автозакупок и во время покупателей: нулевой остаток исключает день, даже если он появился при последней покупке.</p><p>При включённой адаптации вероятность товара = его коэффициент / сумма коэффициентов точки. Всего 10 × число товаров запросов в день, включая товары на пустых полках. Ожидаемое число запросов не гарантирует результат отдельного дня.</p><p>Режим фиксируется при расчёте дня. Включение перед завершением учитывает все продажи текущего дня. Новые коэффициенты действуют со следующего дня. Выключение приостанавливает обучение всей сети и возвращает по 10 запросов на товар. Сброс сохраняет переключатель, деньги и историю; текущий незавершённый день ещё может обучить исходные параметры.</p></details>
+        <div id="adaptation-items" class="demand-grid adaptation-items"></div>
+      </section>
+      <dialog id="adaptation-dialog" aria-labelledby="adaptation-dialog-title" aria-describedby="adaptation-dialog-description"><div class="section-heading"><h2 id="adaptation-dialog-title">Сбросить спрос всей сети?</h2></div><div class="report-body"><p id="adaptation-dialog-description">Во всех точках среднее станет 10, коэффициент — 1, подходящих дней — 0. Деньги, остатки, цены, переключатель и исторические объяснения сохранятся. Продажи текущего незавершённого дня будут учтены при его расчёте.</p><div class="adaptation-actions"><button id="adaptation-cancel" class="button quiet" type="button" autofocus>Отмена</button><button id="adaptation-confirm" data-mutation class="button primary" type="button">Сбросить параметры всей сети</button></div></div></dialog>
       <section class="history-card" aria-labelledby="day-summary-title">
         <div class="section-heading"><div><p class="eyebrow">ПОДТВЕРЖДЁННЫЙ РЕЗУЛЬТАТ</p><h2 id="day-summary-title">Итог дня</h2></div></div>
         <form id="day-summary-form" class="filters"><label>Область<select id="summary-point"><option value="0">Вся сеть</option></select></label><label>Игровой день<input id="summary-day" type="number" min="1" step="1" value="1" required></label><button class="button secondary" type="submit">Показать итог</button><button id="summary-latest" class="button quiet" type="button">Последний день</button></form>
@@ -115,7 +123,7 @@
         <button id="retry-exit" class="button secondary" type="button" hidden>Повторить запрос выхода</button>
       </section>
     </main>
-    <footer><span>Shop Simulator · Шаг 2</span><span id="lifecycle-footer">Прогресс сохраняется рядом с приложением · Закрытие вкладки не завершает игру</span></footer>
+    <footer><span>Shop Simulator · От ларька до торговой сети</span><span id="lifecycle-footer">Прогресс сохраняется рядом с приложением · Закрытие вкладки не завершает игру</span></footer>
   </div>
 </body>
 </html>

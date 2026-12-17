@@ -5,6 +5,9 @@
 namespace shop {
 class IStorage : public IStorageReader {
 public:
+    virtual std::vector<DemandDay> DaySales(std::int64_t day, std::int64_t pointId) = 0;
+    virtual void SaveAdaptationDay(const DemandDay& result) = 0;
+    virtual void ChangeAdaptation(const AdaptationCommand& command, std::int64_t day) = 0;
     virtual std::unique_ptr<IStorageReader> OpenReadSession() = 0;
     virtual void Begin() = 0;
     virtual void Commit() = 0;

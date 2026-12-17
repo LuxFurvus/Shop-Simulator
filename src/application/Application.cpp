@@ -8,6 +8,7 @@
 #include <shop/CommandRejected.h>
 #include <shop/StateModel.h>
 #include <shop/Development.h>
+#include <shop/Adaptation.h>
 #include "SimulationWorker.h"
 #include <stdexcept>
 
@@ -69,7 +70,20 @@ CommandResponse Application::ExecuteLocked(const Command& command)
     } else {
         const bool active = worker_->Active();
         if (active) throw CommandRejected("simulation_busy", 409, "Во время расчёта дней ручные изменения заблокированы.");
-        if (command.type == CommandType::Upgrade || command.type == CommandType::OpenPoint || command.type == CommandType::Transfer) {
+        if (command.type == CommandType::Adaptation || command.type == CommandType::ResetAdaptation) {
+            AdaptationCommand change;
+            change.id = command.id;
+            change.pointId = command.pointId;
+            change.enabled = command.enabled;
+            change.reset = command.type == CommandType::ResetAdaptation;
+            storage_.ChangeAdaptation(change, response.state.day);
+            // The financial revision is replayed from the immutable ledger.
+            // Configuration has its own revision and must not change that counter.
+            response.result.accepted = true;
+            response.result.code = "ok";
+            if (change.reset) response.result.message = "Адаптация всей сети сброшена: среднее 10, коэффициенты 1, подходящих дней 0. Деньги и финансовая история сохранены.";
+            else response.result.message = change.enabled ? "Адаптация всей сети включена. Ручные продажи текущего дня войдут в обучение при его завершении; покупатели используют сохранённые веса." : "Адаптация всей сети приостановлена. Параметры сохранены; по 10 запросов на каждый товар.";
+        } else if (command.type == CommandType::Upgrade || command.type == CommandType::OpenPoint || command.type == CommandType::Transfer) {
             NetworkDecision decision;
             if (command.type == CommandType::Transfer) decision = TradeRules::Transfer(response.state, command);
             else decision = Development::Evaluate(response.state, command);
@@ -114,6 +128,27 @@ CommandResponse Application::ExecuteLocked(const Command& command)
     AddEffects(response.operations);
     AddDevelopmentPreview(response.state);
     return response;
+}
+
+CommandResponse Application::Execute(const AdaptationCommand& command)
+{
+    Command normalized;
+    normalized.id = command.id;
+    normalized.pointId = command.pointId;
+    normalized.type = command.reset ? CommandType::ResetAdaptation : CommandType::Adaptation;
+    normalized.enabled = command.enabled;
+    return ExecuteCommand(normalized);
+}
+
+AdaptationSnapshot Application::AdaptationState(std::int64_t pointId)
+{
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
+    auto snapshot = reader->LoadAdaptation(pointId);
+    const auto weights = Adaptation::Weights(snapshot);
+    const auto count = snapshot.items.size();
+    for (std::size_t index = 0; index < count; ++index) snapshot.items[index].next = weights[index];
+    return snapshot;
 }
 
 void Application::AddDevelopmentPreview(GameState& state)

@@ -59,7 +59,10 @@ std::optional<DaySummary> Application::Summary(std::int64_t day, std::int64_t po
             StateModel::Select(state, pointId);
         }
         auto summary = reader->FindDaySummary(day, pointId);
-        if (summary) AddEffects(summary->automation);
+        if (summary) {
+            AddEffects(summary->automation);
+            summary->adaptation = reader->ReadAdaptationDay(day, pointId);
+        }
         reader->Rollback();
         return summary;
     } catch (...) { reader->Rollback(); throw; }

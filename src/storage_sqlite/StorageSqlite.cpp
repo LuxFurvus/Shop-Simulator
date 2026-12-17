@@ -87,8 +87,9 @@ void StorageSqlite::Initialize(const GameState& initial, const Operation& openin
             insert.Done();
         }
         Schema::CreateNetwork(*connection_);
+        Schema::CreateAdaptation(*connection_);
         Append(opening);
-        connection_->Execute("PRAGMA user_version=5");
+        connection_->Execute("PRAGMA user_version=6");
         Commit();
         connection_->Execute("PRAGMA foreign_keys=ON");
     } catch (...) { Rollback(); throw; }

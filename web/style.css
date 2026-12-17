@@ -23,6 +23,34 @@
 @media(max-width:520px){.automation-grid{padding:0 17px 12px;gap:12px}.simulation-progress{padding:0 17px 12px}.rule-fields input{font-size:16px}.simulation-progress .button{white-space:normal}}
 
 .network-panel { padding: 1.25rem; margin-bottom: 1.25rem; border: 1px solid #d9d6c7; border-radius: 20px; background: #fffdf5; }
+.adaptation-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:0 24px 20px; }
+.adaptation-help { padding:16px 24px; font-size:13px; line-height:1.7; overflow-wrap:anywhere; }
+.adaptation-help summary { cursor:pointer; font-weight:600; }
+.demand-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:16px; min-width:0; }
+.adaptation-items { padding:8px 24px 24px; }
+.demand-card { min-width:0; padding:18px; border:1px solid var(--line); border-radius:9px; background:var(--card); overflow-wrap:anywhere; font-size:13px; line-height:1.7; }
+.demand-card h3,.demand-card h4 { margin:0 0 12px; font-size:15px; }
+.demand-card p { margin:10px 0; }
+.demand-card .help { font-size:12px; }
+.demand-card small { display:block; }
+.demand-card .button { margin:8px 8px 0 0; max-width:100%; white-space:normal; text-align:left; }
+.demand-values { font-variant-numeric:tabular-nums; font-weight:600; }
+#adaptation-error:empty { display:none; }
+#adaptation-dialog .adaptation-actions { padding:12px 0 0; }
+.scene-caption { overflow-wrap:anywhere; }
+.scene[data-event="sale"] .customer span { background:#e8eddf; }
+.scene[data-event="unfulfilled"] .customer { animation:leave-empty 1.2s ease-in-out; }
+@keyframes leave-empty { 0% { transform:translateX(0); opacity:1; } 65% { transform:translateX(45px); opacity:.35; } 100% { transform:translateX(0); opacity:1; } }
+@media(max-width:520px) {
+  .adaptation-actions { padding:0 17px 17px; align-items:stretch; flex-direction:column; }
+  .adaptation-actions .button { white-space:normal; text-align:left; }
+  .adaptation-help { padding:14px 17px; }
+  .adaptation-items { padding:8px 17px 17px; }
+  .section-heading { flex-wrap:wrap; }
+  .top-actions { gap:10px; }
+  .stock-cards { grid-template-columns:repeat(auto-fit,minmax(90px,1fr)); gap:16px 0; }
+  .scene-caption { min-height:100px; }
+}
 .network-panel select { min-width: 12rem; }
 .network-overview { display: grid; gap: .35rem; }
 .network-overview p { margin: .25rem 0; }
