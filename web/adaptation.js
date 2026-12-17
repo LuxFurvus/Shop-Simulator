@@ -131,7 +131,8 @@ export class AdaptationUi {
       const card = AdaptationUi.Make("article", "demand-card", "");
       const heading = AdaptationUi.Make("h4", "", `Точка № ${day.pointId} · ${day.productName} · день ${day.day}`);
       const sales = AdaptationUi.Make("p", "", `Продано ${day.sales} ед.: вручную ${day.manualSales}, покупателям ${day.simulatedSales}. Запас после автозакупок: ${day.startingStock} ед.`);
-      const reason = AdaptationUi.Make("p", day.suitable ? "success-text" : "danger-text", `${day.reason}. ${day.suitable ? "День принят для обучения." : "День исключён; среднее, коэффициент и счётчик сохранены."}`);
+      const reasonText = day.suitable ? `${day.reason}.` : `${day.reason}. День исключён; среднее, коэффициент и счётчик сохранены.`;
+      const reason = AdaptationUi.Make("p", day.suitable ? "success-text" : "danger-text", reasonText);
       const averageBefore = AdaptationUi.Format(day.before.average);
       const averageAfter = AdaptationUi.Format(day.after.average);
       const coefficientBefore = AdaptationUi.Format(day.before.coefficient);

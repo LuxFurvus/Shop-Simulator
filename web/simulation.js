@@ -53,7 +53,7 @@ export class SimulationUi {
     const enabled = this.#make("input", "", "");
     enabled.type = "checkbox";
     enabled.setAttribute("data-mutation", "");
-    const enabledText = this.#make("span", "", "Автозакупка включена");
+    const enabledText = this.#make("span", "", "Использовать автозакупку");
     enabledLabel.append(enabled, enabledText);
     const fields = this.#make("div", "rule-fields", "");
     const inputs = [];
