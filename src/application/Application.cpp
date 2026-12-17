@@ -4,29 +4,37 @@
 #include <shop/Catalog.h>
 #include <shop/Reporting.h>
 #include <shop/StateChanged.h>
+#include <shop/Automation.h>
+#include <shop/CommandRejected.h>
+#include "SimulationWorker.h"
 #include <stdexcept>
 
 namespace shop {
 class StorageReadScope {
 private:
-    IStorage& storage_;
+    IStorageReader& storage_;
 public:
-    explicit StorageReadScope(IStorage& storage) : storage_(storage) { storage_.BeginRead(); }
+    explicit StorageReadScope(IStorageReader& storage) : storage_(storage) { storage_.BeginRead(); }
     ~StorageReadScope() { storage_.Rollback(); }
     StorageReadScope(const StorageReadScope&) = delete;
     StorageReadScope& operator=(const StorageReadScope&) = delete;
 };
 
-Application::Application(IStorage& storage) : storage_(storage) {}
+Application::Application(IStorage& storage) : storage_(storage)
+{
+    worker_ = std::make_unique<SimulationWorker>(storage_, mutex_);
+}
+
+Application::~Application() { RequestStop(); }
 
 StateSnapshot Application::State()
 {
-    const std::lock_guard lock(mutex_);
-    const StorageReadScope read(storage_);
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
     StateSnapshot snapshot;
-    snapshot.state = storage_.LoadState();
-    snapshot.journalEntries = RecentJournal();
-    snapshot.operations = storage_.RecentOperations(20);
+    snapshot.state = reader->LoadState();
+    snapshot.journalEntries = RecentJournal(*reader);
+    snapshot.operations = reader->RecentOperations(20);
     AddEffects(snapshot.operations);
     AddDevelopmentPreview(snapshot.state);
     return snapshot;
@@ -34,9 +42,9 @@ StateSnapshot Application::State()
 
 std::vector<Operation> Application::Operations()
 {
-    const std::lock_guard lock(mutex_);
-    const StorageReadScope read(storage_);
-    auto operations = storage_.RecentOperations(20);
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
+    auto operations = reader->RecentOperations(20);
     AddEffects(operations);
     return operations;
 }
@@ -48,13 +56,15 @@ CommandResponse Application::ExecuteLocked(const Command& command)
     response.state = storage_.LoadState();
     if (previous) {
         const auto& original = previous->command;
-        if (original.type != command.type || original.productId != command.productId || original.quantity != command.quantity || original.amount != command.amount || original.expectedDay != command.expectedDay) {
+        if (original.type != command.type || original.productId != command.productId || original.quantity != command.quantity || original.amount != command.amount || original.expectedDay != command.expectedDay || original.pointId != command.pointId || original.enabled != command.enabled) {
             response.result.code = "command_conflict";
             response.result.message = "Этот идентификатор уже использован для другого действия.";
         } else {
             response.result = previous->result;
         }
     } else {
+        const bool active = worker_->Active();
+        if (active) throw CommandRejected("simulation_busy", 409, "Во время расчёта дней ручные изменения заблокированы.");
         const auto decision = Evaluate(response.state, command);
         response.result.accepted = decision.accepted;
         response.result.code = decision.code;
@@ -74,7 +84,7 @@ CommandResponse Application::ExecuteLocked(const Command& command)
         stored.result = response.result;
         storage_.SaveCommand(stored);
     }
-    response.journalEntries = RecentJournal();
+    response.journalEntries = RecentJournal(storage_);
     response.operations = storage_.RecentOperations(20);
     AddEffects(response.operations);
     AddDevelopmentPreview(response.state);
@@ -130,14 +140,28 @@ CommandResponse Application::ExecuteCommand(const Command& command)
 
 void Application::RequestStop()
 {
-    const std::lock_guard lock(mutex_);
-    stopping_ = true;
+    {
+        const std::lock_guard lock(mutex_);
+        stopping_ = true;
+        worker_->RequestShutdown();
+    }
+    worker_->Shutdown();
 }
 }
 
 namespace shop {
 TradeDecision Application::Evaluate(const GameState& state, const Command& command)
 {
+    if (command.type == CommandType::Automation) {
+        AutomationCommand automation;
+        automation.id = command.id;
+        automation.rule.pointId = command.pointId;
+        automation.rule.productId = command.productId;
+        automation.rule.enabled = command.enabled;
+        automation.rule.threshold = command.quantity;
+        automation.rule.target = command.amount;
+        return Automation::Change(state, automation);
+    }
     if (command.type == CommandType::Supply || command.type == CommandType::Sale) {
         TradeCommand trade;
         trade.id = command.id;
@@ -194,56 +218,57 @@ CommandResponse Application::Execute(const PriceChangeCommand& command)
     return ExecuteCommand(normalized);
 }
 
-CommandResponse Application::Execute(const EndDayCommand& command)
+SimulationJob Application::Execute(const EndDayCommand& command)
 {
     Command normalized;
     normalized.id = command.id;
     normalized.type = CommandType::EndDay;
     normalized.expectedDay = command.expectedDay;
-    return ExecuteCommand(normalized);
+    normalized.quantity = 1;
+    return worker_->Start(normalized);
 }
 
 ProductPage Application::Products(const TableQuery& query)
 {
-    const std::lock_guard lock(mutex_);
-    const StorageReadScope read(storage_);
-    const auto state = storage_.LoadState();
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
+    const auto state = reader->LoadState();
     CheckRevision(state, query.expectedRevision);
-    return storage_.Products(query);
+    return reader->Products(query);
 }
 
 OperationPage Application::Operations(const TableQuery& query)
 {
-    const std::lock_guard lock(mutex_);
-    const StorageReadScope read(storage_);
-    const auto state = storage_.LoadState();
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
+    const auto state = reader->LoadState();
     CheckRevision(state, query.expectedRevision);
-    auto page = storage_.Operations(query);
+    auto page = reader->Operations(query);
     AddEffects(page.items);
     return page;
 }
 
 std::optional<Operation> Application::OperationDetails(std::int64_t id)
 {
-    const std::lock_guard lock(mutex_);
-    const StorageReadScope read(storage_);
-    auto operation = storage_.FindOperation(id);
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
+    auto operation = reader->FindOperation(id);
     if (operation) Ledger::AddEffects(*operation);
     return operation;
 }
 
 FinancialReport Application::Report(std::int64_t fromDay, std::int64_t toDay, const std::optional<std::int64_t>& expectedRevision)
 {
-    const std::lock_guard lock(mutex_);
-    const StorageReadScope read(storage_);
-    const auto current = storage_.LoadState();
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
+    const auto current = reader->LoadState();
     CheckRevision(current, expectedRevision);
     const auto initial = Catalog::InitialState();
     auto report = Reporting::Start(fromDay, toDay, current, initial);
     auto replay = Ledger::StartReplay(initial);
     std::int64_t cursor = 0;
     while (true) {
-        const auto batch = storage_.ReadOperationsAfter(cursor, 500);
+        const auto batch = reader->ReadOperationsAfter(cursor, 500);
         const bool empty = batch.empty();
         if (empty) break;
         for (const auto& operation : batch) {
@@ -264,16 +289,16 @@ FinancialReport Application::Report(std::int64_t fromDay, std::int64_t toDay, co
 
 Reconciliation Application::Reconcile(const std::optional<std::int64_t>& expectedRevision)
 {
-    const std::lock_guard lock(mutex_);
-    const StorageReadScope read(storage_);
-    const auto current = storage_.LoadState();
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
+    const auto current = reader->LoadState();
     CheckRevision(current, expectedRevision);
     const auto initial = Catalog::InitialState();
     auto replay = Ledger::StartReplay(initial);
     std::int64_t cursor = 0;
     std::int64_t count = 0;
     while (true) {
-        const auto batch = storage_.ReadOperationsAfter(cursor, 500);
+        const auto batch = reader->ReadOperationsAfter(cursor, 500);
         const bool empty = batch.empty();
         if (empty) break;
         for (const auto& operation : batch) {
@@ -307,11 +332,11 @@ void Application::AddJournalEffects(JournalEntry& entry)
     AddEffects(entry.sourceOperations);
 }
 
-std::vector<JournalEntry> Application::RecentJournal()
+std::vector<JournalEntry> Application::RecentJournal(IStorageReader& storage)
 {
     TableQuery query;
     query.descending = true;
-    auto page = storage_.Journal(query);
+    auto page = storage.Journal(query);
     const auto size = page.items.size();
     if (size > 20) page.items.resize(20);
     for (auto& entry : page.items) AddJournalEffects(entry);
@@ -320,20 +345,20 @@ std::vector<JournalEntry> Application::RecentJournal()
 
 JournalPage Application::Journal(const TableQuery& query)
 {
-    const std::lock_guard lock(mutex_);
-    const StorageReadScope read(storage_);
-    const auto state = storage_.LoadState();
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
+    const auto state = reader->LoadState();
     CheckRevision(state, query.expectedRevision);
-    auto page = storage_.Journal(query);
+    auto page = reader->Journal(query);
     for (auto& entry : page.items) AddJournalEffects(entry);
     return page;
 }
 
 std::optional<JournalEntry> Application::JournalDetails(std::int64_t id)
 {
-    const std::lock_guard lock(mutex_);
-    const StorageReadScope read(storage_);
-    auto entry = storage_.FindJournalEntry(id);
+    auto reader = storage_.OpenReadSession();
+    const StorageReadScope read(*reader);
+    auto entry = reader->FindJournalEntry(id);
     if (entry) AddJournalEffects(*entry);
     return entry;
 }

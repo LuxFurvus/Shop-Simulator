@@ -8,6 +8,11 @@ public:
     static WithdrawalCommand DecodeWithdrawal(const std::string& body);
     static PriceChangeCommand DecodePrice(const std::string& body);
     static EndDayCommand DecodeEndDay(const std::string& body);
+    static AutomationCommand DecodeAutomation(const std::string& body);
+    static SimulationCommand DecodeSimulation(const std::string& body);
+    static std::string Job(const std::optional<SimulationJob>& job);
+    static std::string Automation(const AutomationSnapshot& snapshot);
+    static std::string Summary(const DaySummary& summary);
     static std::int64_t Number(const std::string& text);
     static int OperationTypeIndex(const std::string& name);
     static std::string State(const StateSnapshot& snapshot);

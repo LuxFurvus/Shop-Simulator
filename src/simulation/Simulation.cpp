@@ -1,0 +1,97 @@
+#include <shop/Simulation.h>
+#include <random>
+#include <sstream>
+#include <locale>
+#include <stdexcept>
+#include <utility>
+
+namespace shop {
+class CustomerRandom {
+private:
+    std::mt19937_64 engine_;
+private:
+    std::uint64_t Index(std::uint64_t bound);
+public:
+    explicit CustomerRandom(const RandomState& state);
+    void Shuffle(std::vector<std::string>& products);
+    RandomState Save() const;
+    static RandomState Create();
+};
+
+CustomerRandom::CustomerRandom(const RandomState& state)
+{
+    if (state.algorithm != "mt19937_64-fisher-yates-v1") {
+        throw std::runtime_error("Версия генератора покупателей не поддерживается.");
+    }
+    std::istringstream input(state.engine);
+    const auto locale = std::locale::classic();
+    input.imbue(locale);
+    input >> engine_;
+    if (!input) throw std::runtime_error("Состояние генератора покупателей повреждено.");
+    input >> std::ws;
+    const bool ended = input.eof();
+    if (!ended) throw std::runtime_error("В состоянии генератора обнаружены лишние данные.");
+}
+
+std::uint64_t CustomerRandom::Index(std::uint64_t bound)
+{
+    const auto threshold = (std::uint64_t{0} - bound) % bound;
+    while (true) {
+        const auto value = engine_();
+        if (value >= threshold) return value % bound;
+    }
+}
+
+void CustomerRandom::Shuffle(std::vector<std::string>& products)
+{
+    auto remaining = products.size();
+    while (remaining > 1) {
+        const auto index = Index(remaining);
+        --remaining;
+        std::swap(products[remaining], products[index]);
+    }
+}
+
+RandomState CustomerRandom::Save() const
+{
+    std::ostringstream output;
+    const auto locale = std::locale::classic();
+    output.imbue(locale);
+    output << engine_;
+    RandomState state;
+    state.algorithm = "mt19937_64-fisher-yates-v1";
+    state.engine = output.str();
+    return state;
+}
+
+RandomState CustomerRandom::Create()
+{
+    std::random_device source;
+    const std::uint64_t high = source();
+    const std::uint64_t low = source();
+    const auto seed = (high << 32) ^ low;
+    std::mt19937_64 engine(seed);
+    std::ostringstream output;
+    const auto locale = std::locale::classic();
+    output.imbue(locale);
+    output << engine;
+    RandomState state;
+    state.algorithm = "mt19937_64-fisher-yates-v1";
+    state.engine = output.str();
+    return state;
+}
+
+RandomState Simulation::InitialRandom() { return CustomerRandom::Create(); }
+
+CustomerBatch Simulation::Customers(const std::vector<Product>& products, const RandomState& random)
+{
+    CustomerBatch result;
+    for (const auto& product : products) {
+        for (int index = 0; index < 10; ++index) result.products.push_back(product.id);
+    }
+    CustomerRandom generator(random);
+    generator.Shuffle(result.products);
+    result.random = generator.Save();
+    return result;
+}
+}

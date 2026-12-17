@@ -4,13 +4,14 @@
 #include <stdexcept>
 
 namespace shop {
-StorageSqlite::StorageSqlite(const std::filesystem::path& path, const GameState& initial, const Operation& opening)
+StorageSqlite::StorageSqlite(const std::filesystem::path& path, const GameState& initial, const Operation& opening, const RandomState& random)
+    : path_(path)
 {
     const bool existed = std::filesystem::exists(path);
     try {
         connection_ = std::make_unique<SqliteConnection>(path);
-        const bool created = Schema::Prepare(*connection_, existed, path);
-        if (created) Initialize(initial, opening);
+        const bool created = Schema::Prepare(*connection_, existed, path, random);
+        if (created) Initialize(initial, opening, random);
         const auto state = LoadState();
         const auto recent = RecentOperations(1);
         const bool empty = recent.empty();
@@ -28,13 +29,35 @@ StorageSqlite::StorageSqlite(const std::filesystem::path& path, const GameState&
     }
 }
 
-StorageSqlite::~StorageSqlite() = default;
+StorageSqlite::StorageSqlite(const std::filesystem::path& path) : path_(path), reader_(true)
+{
+    connection_ = std::make_unique<SqliteConnection>(path, true);
+    connection_->Execute("PRAGMA query_only=ON");
+}
 
-void StorageSqlite::Initialize(const GameState& initial, const Operation& opening)
+StorageSqlite::~StorageSqlite()
+{
+    try {
+        if (!reader_ && connection_) connection_->Checkpoint();
+    } catch (...) {
+        // The host reports checkpoint failures on normal exit; destruction must not throw.
+    }
+}
+
+void StorageSqlite::Checkpoint() { connection_->Checkpoint(); }
+
+std::unique_ptr<IStorageReader> StorageSqlite::OpenReadSession()
+{
+    auto* storage = new StorageSqlite(path_);
+    std::unique_ptr<IStorageReader> result(storage);
+    return result;
+}
+
+void StorageSqlite::Initialize(const GameState& initial, const Operation& opening, const RandomState& random)
 {
     Begin();
     try {
-        Schema::Create(*connection_);
+        Schema::Create(*connection_, random);
         {
             SqliteStatement point(*connection_, "INSERT INTO shop VALUES(?,?,?,?,?,?,?,?)");
             point.Bind(1, initial.pointId);
@@ -57,7 +80,13 @@ void StorageSqlite::Initialize(const GameState& initial, const Operation& openin
             insert.Done();
         }
         Append(opening);
-        connection_->Execute("PRAGMA user_version=3");
+        for (const auto& rule : initial.rules) {
+            SqliteStatement insert(*connection_, "INSERT INTO automation_rules VALUES(?,?,0,0,0)");
+            insert.Bind(1, rule.pointId);
+            insert.Bind(2, rule.productId);
+            insert.Done();
+        }
+        connection_->Execute("PRAGMA user_version=4");
         Commit();
     } catch (...) { Rollback(); throw; }
 }
@@ -103,6 +132,23 @@ GameState StorageSqlite::LoadState()
     if (state.products[0].id != "bread" || state.products[1].id != "milk" || state.products[2].id != "water") {
         throw std::runtime_error("Ассортимент сохранения несовместим с этой версией.");
     }
+    SqliteStatement rules(*connection_, "SELECT point_id,product_id,enabled,threshold,target FROM automation_rules ORDER BY CASE product_id WHEN 'bread' THEN 0 WHEN 'milk' THEN 1 ELSE 2 END");
+    while (rules.Row()) {
+        AutomationRule rule;
+        rule.pointId = rules.Integer(0);
+        rule.productId = rules.Text(1);
+        const auto enabled = rules.Integer(2);
+        rule.enabled = enabled != 0;
+        rule.threshold = rules.Integer(3);
+        rule.target = rules.Integer(4);
+        const auto index = state.rules.size();
+        if (index >= count || rule.pointId != state.pointId || rule.productId != state.products[index].id || rule.threshold < 0 || rule.target < rule.threshold || rule.target > state.capacity || (rule.enabled && rule.threshold == 0)) {
+            throw std::runtime_error("Правила автозакупки в сохранении повреждены.");
+        }
+        state.rules.push_back(rule);
+    }
+    const auto ruleCount = state.rules.size();
+    if (ruleCount != count) throw std::runtime_error("В сохранении отсутствуют правила товаров.");
     return state;
 }
 
@@ -122,6 +168,16 @@ void StorageSqlite::SaveState(const GameState& state)
         item.Bind(1, product.stock);
         item.Bind(2, product.retailPrice);
         item.Bind(3, product.id);
+        item.Done();
+    }
+    for (const auto& rule : state.rules) {
+        SqliteStatement item(*connection_, "UPDATE automation_rules SET enabled=?,threshold=?,target=? WHERE point_id=? AND product_id=?");
+        const std::int64_t enabled = rule.enabled ? 1 : 0;
+        item.Bind(1, enabled);
+        item.Bind(2, rule.threshold);
+        item.Bind(3, rule.target);
+        item.Bind(4, rule.pointId);
+        item.Bind(5, rule.productId);
         item.Done();
     }
 }
@@ -147,7 +203,21 @@ std::int64_t StorageSqlite::Append(const Operation& operation)
     insert.Done();
     auto* handle = connection_->Handle();
     const auto id = sqlite3_last_insert_rowid(handle);
-    if (operation.type == OperationType::PriceChange) {
+    if (operation.type == OperationType::AutomationRuleChanged) {
+        SqliteStatement rule(*connection_, "INSERT INTO rule_changes VALUES(?,?,?,?,?,?,?,?,?)");
+        rule.Bind(1, id);
+        rule.Bind(2, operation.productId);
+        rule.Bind(3, operation.productName);
+        const std::int64_t before = operation.ruleBefore.enabled ? 1 : 0;
+        const std::int64_t after = operation.ruleAfter.enabled ? 1 : 0;
+        rule.Bind(4, before);
+        rule.Bind(5, operation.ruleBefore.threshold);
+        rule.Bind(6, operation.ruleBefore.target);
+        rule.Bind(7, after);
+        rule.Bind(8, operation.ruleAfter.threshold);
+        rule.Bind(9, operation.ruleAfter.target);
+        rule.Done();
+    } else if (operation.type == OperationType::PriceChange) {
         SqliteStatement price(*connection_, "INSERT INTO price_changes VALUES(?,?,?,?,?)");
         price.Bind(1, id);
         price.Bind(2, operation.productId);
@@ -190,7 +260,7 @@ std::vector<Operation> StorageSqlite::RecentOperations(int limit)
 
 std::optional<StoredCommand> StorageSqlite::FindCommand(const std::string& id)
 {
-    SqliteStatement query(*connection_, "SELECT type,product_id,quantity,accepted,code,message,COALESCE(operation_id,0),amount,expected_day FROM commands WHERE id=?");
+    SqliteStatement query(*connection_, "SELECT type,product_id,quantity,accepted,code,message,COALESCE(operation_id,0),amount,expected_day,point_id,enabled FROM commands WHERE id=?");
     query.Bind(1, id);
     const bool found = query.Row();
     if (!found) return std::nullopt;
@@ -207,6 +277,9 @@ std::optional<StoredCommand> StorageSqlite::FindCommand(const std::string& id)
     stored.result.operationId = query.Integer(6);
     stored.command.amount = query.Integer(7);
     stored.command.expectedDay = query.Integer(8);
+    stored.command.pointId = query.Integer(9);
+    const auto enabled = query.Integer(10);
+    stored.command.enabled = enabled != 0;
     SqliteStatement operations(*connection_, "SELECT operation_id FROM command_operations WHERE command_id=? ORDER BY operation_id");
     operations.Bind(1, id);
     while (operations.Row()) {
@@ -218,7 +291,7 @@ std::optional<StoredCommand> StorageSqlite::FindCommand(const std::string& id)
 
 void StorageSqlite::SaveCommand(const StoredCommand& stored)
 {
-    SqliteStatement insert(*connection_, "INSERT INTO commands VALUES(?,?,?,?,?,?,?,NULLIF(?,0),?,?)");
+    SqliteStatement insert(*connection_, "INSERT INTO commands VALUES(?,?,?,?,?,?,?,NULLIF(?,0),?,?,?,?)");
     insert.Bind(1, stored.command.id);
     const auto type = static_cast<std::int64_t>(stored.command.type);
     insert.Bind(2, type);
@@ -231,6 +304,9 @@ void StorageSqlite::SaveCommand(const StoredCommand& stored)
     insert.Bind(8, stored.result.operationId);
     insert.Bind(9, stored.command.amount);
     insert.Bind(10, stored.command.expectedDay);
+    insert.Bind(11, stored.command.pointId);
+    const std::int64_t enabled = stored.command.enabled ? 1 : 0;
+    insert.Bind(12, enabled);
     insert.Done();
     for (const auto id : stored.result.operationIds) {
         SqliteStatement link(*connection_, "INSERT INTO command_operations VALUES(?,?)");

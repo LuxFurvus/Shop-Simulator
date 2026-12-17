@@ -1,5 +1,6 @@
 #pragma once
 #include "SqliteConnection.h"
+#include <shop/Contracts.h>
 
 namespace shop {
 class Schema {
@@ -9,8 +10,10 @@ private:
     static void MigrateCash(SqliteConnection& connection, const std::filesystem::path& path);
     static void Migrate(SqliteConnection& connection, const std::filesystem::path& path);
     static void CheckForeignKeys(SqliteConnection& connection);
+    static void UpgradeSimulation(SqliteConnection& connection, const RandomState& random);
+    static void MigrateSimulation(SqliteConnection& connection, const std::filesystem::path& path, const RandomState& random);
 public:
-    static void Create(SqliteConnection& connection);
-    static bool Prepare(SqliteConnection& connection, bool existed, const std::filesystem::path& path);
+    static void Create(SqliteConnection& connection, const RandomState& random);
+    static bool Prepare(SqliteConnection& connection, bool existed, const std::filesystem::path& path, const RandomState& random);
 };
 }

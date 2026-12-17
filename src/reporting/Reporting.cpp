@@ -88,6 +88,21 @@ Reconciliation Reporting::Reconcile(const ReplayState& replay, const GameState& 
             Compare(result, "purchase_price", product.id, restored.purchasePrice, product.purchasePrice);
         }
     }
+    const auto currentRules = current.rules.size();
+    const auto replayRules = expected.rules.size();
+    const auto currentCount = static_cast<std::int64_t>(currentRules);
+    const auto expectedCount = static_cast<std::int64_t>(replayRules);
+    Compare(result, "rule_count", "", expectedCount, currentCount);
+    for (const auto& rule : current.rules) {
+        for (const auto& restored : expected.rules) {
+            if (rule.productId != restored.productId) continue;
+            const std::int64_t enabled = rule.enabled ? 1 : 0;
+            const std::int64_t restoredEnabled = restored.enabled ? 1 : 0;
+            Compare(result, "rule_enabled", rule.productId, restoredEnabled, enabled);
+            Compare(result, "rule_threshold", rule.productId, restored.threshold, rule.threshold);
+            Compare(result, "rule_target", rule.productId, restored.target, rule.target);
+        }
+    }
     result.matched = result.discrepancies.empty();
     return result;
 }

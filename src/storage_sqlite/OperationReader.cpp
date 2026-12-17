@@ -5,11 +5,13 @@ std::string OperationReader::Select()
 {
     return R"sql(SELECT o.id,o.day,o.point_id,o.type,o.source,o.total,
 o.cash_before,o.cash_after,o.debt_before,o.debt_after,o.reason,
-COALESCE(l.product_id,p.product_id,''),COALESCE(l.product_name,p.product_name,''),COALESCE(l.quantity,0),
+COALESCE(l.product_id,p.product_id,a.product_id,''),COALESCE(l.product_name,p.product_name,a.product_name,''),COALESCE(l.quantity,0),
 COALESCE(l.price,0),COALESCE(l.stock_before,0),COALESCE(l.stock_after,0),
 o.wallet_before,o.wallet_after,o.command_id,COALESCE(p.price_before,0),COALESCE(p.price_after,0),
-l.operation_id IS NOT NULL,p.operation_id IS NOT NULL,COALESCE(p.product_id,''),o.model_version
-FROM operations o LEFT JOIN operation_lines l ON l.operation_id=o.id LEFT JOIN price_changes p ON p.operation_id=o.id )sql";
+l.operation_id IS NOT NULL,p.operation_id IS NOT NULL,COALESCE(p.product_id,''),o.model_version,
+a.operation_id IS NOT NULL,COALESCE(a.enabled_before,0),COALESCE(a.threshold_before,0),COALESCE(a.target_before,0),
+COALESCE(a.enabled_after,0),COALESCE(a.threshold_after,0),COALESCE(a.target_after,0)
+FROM operations o LEFT JOIN operation_lines l ON l.operation_id=o.id LEFT JOIN price_changes p ON p.operation_id=o.id LEFT JOIN rule_changes a ON a.operation_id=o.id )sql";
 }
 
 Operation OperationReader::Read(SqliteStatement& query)
@@ -45,6 +47,20 @@ Operation OperationReader::Read(SqliteStatement& query)
     operation.priceProductId = query.Text(24);
     const auto version = query.Integer(25);
     operation.modelVersion = static_cast<int>(version);
+    const auto ruleChange = query.Integer(26);
+    operation.hasRuleChange = ruleChange != 0;
+    operation.ruleBefore.pointId = operation.pointId;
+    operation.ruleBefore.productId = operation.productId;
+    const auto before = query.Integer(27);
+    operation.ruleBefore.enabled = before != 0;
+    operation.ruleBefore.threshold = query.Integer(28);
+    operation.ruleBefore.target = query.Integer(29);
+    operation.ruleAfter.pointId = operation.pointId;
+    operation.ruleAfter.productId = operation.productId;
+    const auto after = query.Integer(30);
+    operation.ruleAfter.enabled = after != 0;
+    operation.ruleAfter.threshold = query.Integer(31);
+    operation.ruleAfter.target = query.Integer(32);
     return operation;
 }
 }

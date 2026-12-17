@@ -13,6 +13,11 @@ GameState Catalog::InitialState()
     state.products.push_back(bread);
     state.products.push_back(milk);
     state.products.push_back(water);
+    for (const auto& product : state.products) {
+        AutomationRule rule;
+        rule.productId = product.id;
+        state.rules.push_back(rule);
+    }
     return state;
 }
 

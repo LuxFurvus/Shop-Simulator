@@ -3,18 +3,22 @@
 
 namespace shop {
 SqliteConnection::SqliteConnection(const std::filesystem::path& path)
+    : SqliteConnection(path, false) {}
+
+SqliteConnection::SqliteConnection(const std::filesystem::path& path, bool readOnly)
 {
     const auto utf8 = path.u8string();
     const auto* name = reinterpret_cast<const char*>(utf8.c_str());
-    const int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
+    const int access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+    const int flags = access | SQLITE_OPEN_FULLMUTEX;
     const auto result = sqlite3_open_v2(name, &handle_, flags, nullptr);
     if (result != SQLITE_OK) {
         sqlite3_close(handle_);
         handle_ = nullptr;
         throw std::runtime_error("Не удалось открыть сохранение для записи. Проверьте права папки и файла ShopSimulator.db.");
     }
-    const auto readOnly = sqlite3_db_readonly(handle_, "main");
-    if (readOnly != 0) {
+    const auto readOnlyDatabase = sqlite3_db_readonly(handle_, "main");
+    if (!readOnly && readOnlyDatabase != 0) {
         sqlite3_close(handle_);
         handle_ = nullptr;
         throw std::runtime_error("Сохранение доступно только для чтения. Разрешите запись в файл и папку приложения.");
@@ -31,6 +35,12 @@ SqliteConnection::SqliteConnection(const std::filesystem::path& path)
 SqliteConnection::~SqliteConnection()
 {
     sqlite3_close(handle_);
+}
+
+void SqliteConnection::Checkpoint()
+{
+    const auto result = sqlite3_wal_checkpoint_v2(handle_, "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
+    if (result != SQLITE_OK) throw std::runtime_error("Не удалось перенести WAL в основную базу. Не перемещайте сохранение без файлов ShopSimulator.db-wal и ShopSimulator.db-shm; устраните блокировку или ошибку записи и повторно закройте приложение.");
 }
 
 sqlite3* SqliteConnection::Handle() const

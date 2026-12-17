@@ -79,6 +79,20 @@ std::vector<Operation> Ledger::FromAction(const GameState& previous, const Comma
         operation.walletBefore = previous.wallet;
         operation.walletAfter = previous.wallet;
         operations.push_back(operation);
+    } else if (command.type == CommandType::Automation) {
+        auto operation = Base(previous, command, OperationType::AutomationRuleChanged);
+        operation.productId = command.productId;
+        operation.hasRuleChange = true;
+        for (const auto& product : previous.products) {
+            if (product.id == command.productId) operation.productName = product.name;
+        }
+        for (const auto& rule : previous.rules) {
+            if (rule.productId == command.productId) operation.ruleBefore = rule;
+        }
+        for (const auto& rule : decision.state.rules) {
+            if (rule.productId == command.productId) operation.ruleAfter = rule;
+        }
+        operations.push_back(operation);
     } else if (command.type == CommandType::Withdraw) {
         auto operation = Base(previous, command, OperationType::Withdrawal);
         operation.total = command.amount;

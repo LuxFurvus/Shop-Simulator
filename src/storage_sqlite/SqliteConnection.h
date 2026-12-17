@@ -13,6 +13,7 @@ private:
     static void FoldSql(sqlite3_context* context, int count, sqlite3_value** values);
 public:
     explicit SqliteConnection(const std::filesystem::path& path);
+    SqliteConnection(const std::filesystem::path& path, bool readOnly);
     ~SqliteConnection();
     SqliteConnection(const SqliteConnection&) = delete;
     SqliteConnection& operator=(const SqliteConnection&) = delete;
@@ -20,6 +21,7 @@ public:
     void Execute(const char* sql);
     void Rollback() noexcept;
     void Backup(const std::filesystem::path& path);
+    void Checkpoint();
 };
 
 class SqliteStatement {

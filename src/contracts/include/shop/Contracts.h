@@ -6,8 +6,31 @@
 #include <vector>
 
 namespace shop {
-enum class CommandType { Supply, Sale, Withdraw, Price, EndDay };
-enum class OperationType { Opening, Supply, Sale, Unfulfilled, Withdrawal, PriceChange, RentAccrued, DebtPayment, DayClosed };
+enum class CommandType { Supply, Sale, Withdraw, Price, EndDay, Automation, Simulation };
+enum class OperationType { Opening, Supply, Sale, Unfulfilled, Withdrawal, PriceChange, RentAccrued, DebtPayment, DayClosed, AutoSupplyRejected, AutomationRuleChanged };
+
+struct AutomationRule {
+    std::int64_t pointId = 1;
+    std::string productId;
+    bool enabled = false;
+    std::int64_t threshold = 0;
+    std::int64_t target = 0;
+};
+
+struct RandomState { std::string algorithm; std::string engine; };
+struct CustomerBatch { std::vector<std::string> products; RandomState random; };
+struct AutomationCommand { std::string id; AutomationRule rule; };
+struct SimulationCommand { std::string id; std::int64_t expectedDay = 0; std::int64_t days = 0; };
+enum class JobStatus { Queued, Running, Stopping, Completed, Cancelled, Interrupted, Failed };
+
+struct SimulationJob {
+    std::string id;
+    std::int64_t startDay = 1;
+    std::int64_t requestedDays = 0;
+    std::int64_t completedDays = 0;
+    JobStatus status = JobStatus::Queued;
+    std::string error;
+};
 
 struct Product {
     std::string id;
@@ -33,6 +56,7 @@ struct GameState {
     std::int64_t revenue = 0;
     std::int64_t revision = 0;
     std::vector<Product> products;
+    std::vector<AutomationRule> rules;
     std::vector<DevelopmentPreview> development;
 };
 
@@ -54,10 +78,12 @@ struct Command {
     std::int64_t quantity = 0;
     std::int64_t amount = 0;
     std::int64_t expectedDay = 0;
+    std::int64_t pointId = 1;
+    bool enabled = false;
 };
 
 struct Operation {
-    int modelVersion = 3;
+    int modelVersion = 4;
     std::int64_t id = 0;
     std::int64_t day = 1;
     std::int64_t pointId = 1;
@@ -88,6 +114,31 @@ struct Operation {
     bool hasPriceChange = false;
     std::string priceProductId;
     std::string reason;
+    bool hasRuleChange = false;
+    AutomationRule ruleBefore;
+    AutomationRule ruleAfter;
+};
+
+struct DaySummary {
+    std::int64_t day = 1;
+    std::int64_t pointId = 1;
+    std::int64_t requests = 0;
+    std::int64_t purchasesCount = 0;
+    std::int64_t unfulfilled = 0;
+    std::int64_t revenue = 0;
+    std::int64_t purchases = 0;
+    std::int64_t rent = 0;
+    std::int64_t result = 0;
+    std::int64_t cash = 0;
+    std::int64_t wallet = 0;
+    std::vector<Product> products;
+    std::vector<Operation> automation;
+};
+
+struct AutomationSnapshot {
+    std::int64_t revision = 0;
+    std::vector<AutomationRule> rules;
+    std::vector<Operation> attempts;
 };
 
 // Presentation of one action; raw events remain available for audit.

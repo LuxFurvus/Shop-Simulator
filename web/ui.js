@@ -2,10 +2,13 @@ import { ApiClient } from "/assets/api.js";
 import { AccountingUi } from "/assets/accounting.js";
 import { MoneyFormatter } from "/assets/money.js";
 import { OperationView } from "/assets/operation_view.js";
+import { SimulationUi } from "/assets/simulation.js";
 
 class UiController {
   #api;
   #accounting;
+  #simulation;
+  #simulationActive = false;
   #state = null;
   #pending = null;
   #busy = false;
@@ -50,7 +53,7 @@ class UiController {
     if (document.body.dataset.lifecycle !== this.#lifecycle) document.body.dataset.lifecycle = this.#lifecycle;
     const busyValue = working ? "true" : "false";
     if (document.body.dataset.busy !== busyValue) document.body.dataset.busy = busyValue;
-    const blocked = this.#busy || this.#refreshing || !running || this.#pending !== null || this.#state === null;
+    const blocked = this.#busy || this.#refreshing || this.#simulationActive || !running || this.#pending !== null || this.#state === null;
     const controls = document.querySelectorAll("#supply-form input, #supply-form select, #supply-form button, #sale-form input, #sale-form select, #sale-form button");
     if (blocked && this.#blockedFocus === null) {
       const focused = document.activeElement;
@@ -62,6 +65,7 @@ class UiController {
     }
     this.#accounting.setBlocked(blocked);
     this.#accounting.setActive(running);
+    this.#simulation.setBlocked(blocked);
     const exit = this.#element("exit");
     const exitDisabled = this.#busy || !running;
     if (exit.disabled !== exitDisabled) exit.disabled = exitDisabled;
@@ -322,7 +326,7 @@ class UiController {
     const table = this.#element("operations");
     const nodes = [];
     const keys = new Set();
-    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня" };
+    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня", auto_supply_rejected: "Автозакупка отклонена", automation_rule_changed: "Изменение автозакупки" };
     for (const operation of operations) {
       keys.add(operation.id);
       const existing = this.#operationRows.get(operation.id);
@@ -334,7 +338,7 @@ class UiController {
       const kindCell = this.#make("td", "", "");
       const kind = this.#make("span", "operation-kind", names[operation.type]);
       kind.dataset.kind = operation.type;
-      const source = operation.source === "system" ? "Система" : "Вручную";
+      const source = OperationView.Source(operation.source);
       const sourceNode = this.#make("span", "operation-sub", source);
       kindCell.append(kind, sourceNode);
       if (operation.reason) {
@@ -400,7 +404,9 @@ class UiController {
       const validWithdraw = pending.path === "/api/withdraw" && typeof pending.command.amount === "string";
       const validPrice = pending.path === "/api/price" && typeof pending.command.productId === "string" && typeof pending.command.retailPrice === "string";
       const validDay = pending.path === "/api/end-day" && Number.isInteger(pending.command.expectedDay);
-      if ((validTrade || validWithdraw || validPrice || validDay) && typeof pending.command.id === "string") {
+      const validSimulation = pending.path === "/api/simulation" && Number.isInteger(pending.command.expectedDay) && Number.isInteger(pending.command.days);
+      const validRule = pending.path === "/api/automation" && typeof pending.command.productId === "string" && typeof pending.command.enabled === "boolean" && Number.isInteger(pending.command.pointId) && Number.isInteger(pending.command.threshold) && Number.isInteger(pending.command.target);
+      if ((validTrade || validWithdraw || validPrice || validDay || validSimulation || validRule) && typeof pending.command.id === "string") {
         this.#pending = pending;
       }
     } catch {
@@ -414,6 +420,7 @@ class UiController {
     this.#renderOperations(operations);
     const head = operations.length === 0 ? "0" : operations[0].id;
     this.#accounting.updateState(state, head);
+    this.#simulation.updateState(state);
     return true;
   }
 
@@ -448,23 +455,25 @@ class UiController {
   }
 
   async #refresh(allowRetry) {
-    if (this.#refreshing || this.#busy || this.#lifecycle !== "running") return;
+    if (this.#refreshing || this.#busy || this.#lifecycle !== "running") return false;
     if (allowRetry) this.#newSyncCycle();
     this.#refreshing = true;
-    this.#accounting.beginRefresh();
+    if (!this.#simulationActive) this.#accounting.beginRefresh();
     this.#controls();
     try {
       const state = await this.#api.state();
-      if (this.#busy || this.#lifecycle !== "running") return;
+      if (this.#busy || this.#lifecycle !== "running") return false;
       const applied = this.#applySnapshot(state, state.journalEntries);
-      if (!applied) return;
+      if (!applied) return false;
       const message = this.#pending === null ? "Сохранение загружено. Все подтверждённые действия записаны в базу." : "Остался запрос без подтверждения. Нажмите «Повторить тот же запрос», чтобы безопасно уточнить его результат.";
       this.#notice(message, this.#pending === null ? "neutral" : "error");
+      return true;
     } catch (error) {
       if (!this.#busy && this.#lifecycle === "running") {
         this.#notice(error.message, "error");
         if (this.#state !== null) this.#accounting.finishFailedRefresh();
       }
+      return false;
     } finally {
       this.#refreshing = false;
       this.#controls();
@@ -499,10 +508,18 @@ class UiController {
     const pending = this.#pending;
     try {
       const response = await this.#api.trade(pending.path, pending.command);
+      if (response.job) {
+        this.#pending = null;
+        this.#savePending();
+        this.#simulation.applyJob(response.job, true);
+        this.#notice("Расчёт дней принят. Прогресс и остановка доступны в блоке симуляции.", "success");
+        return;
+      }
       const operationId = BigInt(response.operationId);
       const animate = operationId > this.#lastAnimated;
       this.#pending = null;
       this.#savePending();
+      if (response.accepted && pending.path === "/api/automation") this.#simulation.confirmRule(pending.command.productId);
       const applied = this.#applySnapshot(response.state, response.journalEntries);
       if (applied && response.accepted && pending.path === "/api/price") {
         this.#accounting.confirmPrice(pending.command.productId, pending.command.retailPrice);
@@ -533,6 +550,7 @@ class UiController {
     if (this.#busy || this.#lifecycle === "closing" || this.#lifecycle === "closed") return;
     this.#busy = true;
     this.#lifecycle = "closing";
+    this.#simulation.close();
     this.#newSyncCycle();
     this.#showExitState();
     try {
@@ -555,11 +573,19 @@ class UiController {
     this.#savePending();
     await this.#sendPending();
   }
+  #simulationActivity(active) {
+    this.#simulationActive = active;
+    this.#accounting.setSimulationRunning(active);
+    this.#controls();
+  }
+
   constructor() {
     const meta = document.querySelector('meta[name="session-token"]');
     this.#api = new ApiClient(meta.content);
     this.#accounting = new AccountingUi(this.#api, (path, command) => this.#queue(path, command), () => this.#requestResync());
+    this.#simulation = new SimulationUi(this.#api, (path, command) => this.#queue(path, command), active => this.#simulationActivity(active), () => this.#refresh(false));
   }
+
 
 
 
@@ -587,6 +613,7 @@ class UiController {
     scene.addEventListener("animationend", () => { delete scene.dataset.event; });
     this.#restorePending();
     this.#refresh(true);
+    this.#simulation.start();
   }
 
   static Boot() {

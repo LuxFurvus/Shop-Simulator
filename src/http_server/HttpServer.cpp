@@ -1,6 +1,7 @@
 #include <shop/HttpServer.h>
 #include <shop/Application.h>
 #include <shop/StateChanged.h>
+#include <shop/CommandRejected.h>
 #include <shop/JsonCodec.h>
 #include <shop/WebAssets.h>
 #include <httplib.h>
@@ -30,6 +31,7 @@ private:
     void Trade(const httplib::Request& request, httplib::Response& response, CommandType type);
     void Action(const httplib::Request& request, httplib::Response& response, CommandType type);
     void Query(const httplib::Request& request, httplib::Response& response, const std::string& kind);
+    void SimulationRequest(const httplib::Request& request, httplib::Response& response);
     static TableQuery TableParameters(const httplib::Request& request, bool operations);
     static std::optional<std::int64_t> ExpectedRevision(const httplib::Request& request);
     void Asset(const httplib::Request& request, httplib::Response& response);
@@ -130,8 +132,20 @@ void HttpServerState::Configure()
         const bool authorized = Authorize(request, response);
         return authorized ? httplib::Server::HandlerResponse::Unhandled : httplib::Server::HandlerResponse::Handled;
     });
-    server_.set_exception_handler([](const httplib::Request&, httplib::Response& response, std::exception_ptr) {
-        Error(response, 503, "storage_unavailable", "Не удалось подтвердить действие. Проверьте запись в папку, свободное место и блокировку базы. Повторите тот же запрос, чтобы уточнить результат.");
+    server_.set_exception_handler([](const httplib::Request&, httplib::Response& response, std::exception_ptr exception) {
+        try {
+            std::rethrow_exception(exception);
+        } catch (const CommandRejected& error) {
+            const auto status = error.Status();
+            const auto code = error.Code();
+            const std::string message = error.what();
+            Error(response, status, code, message);
+        } catch (const std::invalid_argument& error) {
+            const std::string message = error.what();
+            Error(response, 400, "invalid_request", message);
+        } catch (...) {
+            Error(response, 503, "storage_unavailable", "Не удалось подтвердить действие. Проверьте запись в папку, свободное место и блокировку базы. Повторите тот же запрос, чтобы уточнить результат.");
+        }
     });
     server_.set_error_handler([](const httplib::Request&, httplib::Response& response) {
         const bool empty = response.body.empty();
@@ -158,7 +172,18 @@ void HttpServerState::Configure()
     server_.Post("/api/sale", [this](const httplib::Request& request, httplib::Response& response) { Trade(request, response, CommandType::Sale); });
     server_.Post("/api/withdraw", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Withdraw); });
     server_.Post("/api/price", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Price); });
-    server_.Post("/api/end-day", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::EndDay); });
+    server_.Post("/api/end-day", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
+    server_.Post("/api/simulation", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
+    server_.Get("/api/simulation", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
+    server_.Get(R"(/api/simulation/([a-zA-Z0-9-]{16,80}))", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
+    server_.Post(R"(/api/simulation/([a-zA-Z0-9-]{16,80})/stop)", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
+    server_.Get(R"(/api/days/([0-9]+))", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
+    server_.Get("/api/automation", [this](const httplib::Request&, httplib::Response& response) {
+        const auto snapshot = application_.AutomationRules();
+        const auto body = JsonCodec::Automation(snapshot);
+        response.set_content(body, "application/json; charset=utf-8");
+    });
+    server_.Post("/api/automation", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Automation); });
     server_.Post("/api/exit", [this](const httplib::Request&, httplib::Response& response) {
         application_.RequestStop();
         response.status = 200;
@@ -304,7 +329,7 @@ void HttpServerState::Action(const httplib::Request& request, httplib::Response&
             const auto command = JsonCodec::DecodePrice(request.body);
             result = application_.Execute(command);
         } else {
-            const auto command = JsonCodec::DecodeEndDay(request.body);
+            const auto command = JsonCodec::DecodeAutomation(request.body);
             result = application_.Execute(command);
         }
         const auto body = JsonCodec::Command(result);
@@ -314,6 +339,38 @@ void HttpServerState::Action(const httplib::Request& request, httplib::Response&
         const std::string message = error.what();
         Error(response, 400, "invalid_request", message);
     }
+}
+
+void HttpServerState::SimulationRequest(const httplib::Request& request, httplib::Response& response)
+{
+    std::optional<SimulationJob> job;
+    if (request.path == "/api/end-day") {
+        const auto command = JsonCodec::DecodeEndDay(request.body);
+        job = application_.Execute(command);
+        response.status = 202;
+    } else if (request.path == "/api/simulation") {
+        if (request.method == "POST") {
+            const auto command = JsonCodec::DecodeSimulation(request.body);
+            job = application_.StartSimulation(command);
+            response.status = 202;
+        } else job = application_.SimulationStatus();
+    } else {
+        const auto parameter = request.matches[1].str();
+        const auto dayPath = request.path.find("/api/days/");
+        if (dayPath == 0) {
+            const auto day = JsonCodec::Number(parameter);
+            const auto summary = application_.Summary(day);
+            if (!summary) { Error(response, 404, "not_found", "Сводка не найдена. Для дней предыдущих версий используйте финансовый отчёт."); return; }
+            const auto body = JsonCodec::Summary(*summary);
+            response.set_content(body, "application/json; charset=utf-8");
+            return;
+        }
+        if (request.method == "POST") job = application_.StopSimulation(parameter);
+        else job = application_.SimulationStatus(parameter);
+        if (!job) { Error(response, 404, "not_found", "Задание не найдено."); return; }
+    }
+    const auto body = JsonCodec::Job(job);
+    response.set_content(body, "application/json; charset=utf-8");
 }
 
 void HttpServerState::Query(const httplib::Request& request, httplib::Response& response, const std::string& kind)

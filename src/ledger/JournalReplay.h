@@ -10,6 +10,7 @@ private:
     static std::int64_t Add(std::int64_t left, std::int64_t right);
     static void Trade(ReplayState& replay, const Operation& operation, Product& product);
     static void Event(ReplayState& replay, const Operation& operation, Product* product);
+    static void Rule(ReplayState& replay, const Operation& operation);
 public:
     static void Apply(ReplayState& replay, const Operation& operation);
 };

@@ -2,15 +2,18 @@
 #include <shop/Contracts.h>
 #include <shop/IStorage.h>
 #include <mutex>
+#include <memory>
 
 namespace shop {
+class SimulationWorker;
 class Application {
 private:
     IStorage& storage_;
     std::mutex mutex_;
     bool stopping_ = false;
+    std::unique_ptr<SimulationWorker> worker_;
 private:
-    std::vector<JournalEntry> RecentJournal();
+    static std::vector<JournalEntry> RecentJournal(IStorageReader& storage);
     static void AddJournalEffects(JournalEntry& entry);
     CommandResponse ExecuteLocked(const Command& command);
     CommandResponse ExecuteCommand(const Command& command);
@@ -20,12 +23,20 @@ private:
     static void AddEffects(std::vector<Operation>& operations);
 public:
     explicit Application(IStorage& storage);
+    ~Application();
     StateSnapshot State();
     std::vector<Operation> Operations();
     CommandResponse Execute(const TradeCommand& command);
     CommandResponse Execute(const WithdrawalCommand& command);
     CommandResponse Execute(const PriceChangeCommand& command);
-    CommandResponse Execute(const EndDayCommand& command);
+    CommandResponse Execute(const AutomationCommand& command);
+    SimulationJob StartSimulation(const SimulationCommand& command);
+    SimulationJob Execute(const EndDayCommand& command);
+    std::optional<SimulationJob> SimulationStatus();
+    std::optional<SimulationJob> SimulationStatus(const std::string& id);
+    SimulationJob StopSimulation(const std::string& id);
+    AutomationSnapshot AutomationRules();
+    std::optional<DaySummary> Summary(std::int64_t day);
     JournalPage Journal(const TableQuery& query);
     std::optional<JournalEntry> JournalDetails(std::int64_t id);
     ProductPage Products(const TableQuery& query);

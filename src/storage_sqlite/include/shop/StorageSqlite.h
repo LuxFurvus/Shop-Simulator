@@ -5,15 +5,22 @@
 
 namespace shop {
 class SqliteConnection;
+class SqliteStatement;
 class StorageSqlite final : public IStorage {
 private:
     std::unique_ptr<SqliteConnection> connection_;
+    std::filesystem::path path_;
+    bool reader_ = false;
 private:
+    explicit StorageSqlite(const std::filesystem::path& path);
     void FillJournalSources(JournalEntry& entry, bool details);
-    void Initialize(const GameState& initial, const Operation& opening);
+    void Initialize(const GameState& initial, const Operation& opening, const RandomState& random);
+    void LoadSummaryProducts(DaySummary& summary);
+    static SimulationJob ReadJob(SqliteStatement& statement);
 public:
-    StorageSqlite(const std::filesystem::path& path, const GameState& initial, const Operation& opening);
+    StorageSqlite(const std::filesystem::path& path, const GameState& initial, const Operation& opening, const RandomState& random);
     ~StorageSqlite() override;
+    void Checkpoint();
     void Begin() override;
     void BeginRead() override;
     void Commit() override;
@@ -30,5 +37,16 @@ public:
     OperationPage Operations(const TableQuery& query) override;
     std::optional<Operation> FindOperation(std::int64_t id) override;
     std::vector<Operation> ReadOperationsAfter(std::int64_t id, int limit) override;
+    std::unique_ptr<IStorageReader> OpenReadSession() override;
+    RandomState LoadRandom() override;
+    void SaveRandom(const RandomState& random) override;
+    void SaveJob(const SimulationJob& job) override;
+    std::optional<SimulationJob> FindJob(const std::string& id) override;
+    std::optional<SimulationJob> LatestJob() override;
+    void InterruptJobs() override;
+    DaySummary SummarizeDay(std::int64_t day) override;
+    void SaveDaySummary(const DaySummary& summary) override;
+    std::optional<DaySummary> FindDaySummary(std::int64_t day) override;
+    std::vector<Operation> LastAutomationAttempts() override;
 };
 }

@@ -4,6 +4,7 @@
 #include <shop/HttpServer.h>
 #include <shop/Ledger.h>
 #include <shop/StorageSqlite.h>
+#include <shop/Simulation.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <bcrypt.h>
@@ -135,13 +136,16 @@ int WindowsHost::Run()
         }
         const auto initial = Catalog::InitialState();
         const auto opening = Ledger::Opening(initial);
-        StorageSqlite storage(path, initial, opening);
+        const auto random = Simulation::InitialRandom();
+        StorageSqlite storage(path, initial, opening, random);
         Application application(storage);
         const auto token = WindowsPlatform::SessionToken();
         HttpServer server(application, token);
         const auto address = server.Start();
         WindowsPlatform::OpenBrowser(address);
         server.Wait();
+        application.RequestStop();
+        storage.Checkpoint();
         return 0;
     } catch (const std::exception& error) {
         const std::string message = error.what();

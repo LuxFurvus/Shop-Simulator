@@ -132,7 +132,7 @@ DROP TABLE shop_v1;
     connection.Execute("PRAGMA foreign_keys=ON");
 }
 
-bool Schema::Prepare(SqliteConnection& connection, bool existed, const std::filesystem::path& path)
+bool Schema::Prepare(SqliteConnection& connection, bool existed, const std::filesystem::path& path, const RandomState& random)
 {
     {
         SqliteStatement check(connection, "PRAGMA quick_check");
@@ -146,13 +146,14 @@ bool Schema::Prepare(SqliteConnection& connection, bool existed, const std::file
         const bool found = query.Row();
         version = found ? query.Integer(0) : -1;
     }
-    if ((existed && version != 1 && version != 2 && version != 3) || (!existed && version != 0)) {
+    if ((existed && version != 1 && version != 2 && version != 3 && version != 4) || (!existed && version != 0)) {
         throw std::runtime_error("Версия сохранения не поддерживается. База не изменена.");
     }
     if (version == 1) Migrate(connection, path);
     if (version == 1 || version == 2) MigrateCash(connection, path);
+    if (existed && version < 4) MigrateSimulation(connection, path, random);
     connection.Execute("PRAGMA foreign_keys=ON");
-    connection.Execute("PRAGMA journal_mode=DELETE");
+    connection.Execute("PRAGMA journal_mode=WAL");
     connection.Execute("PRAGMA synchronous=FULL");
     if (existed) CheckForeignKeys(connection);
     return !existed;
@@ -160,10 +161,11 @@ bool Schema::Prepare(SqliteConnection& connection, bool existed, const std::file
 }
 
 namespace shop {
-void Schema::Create(SqliteConnection& connection)
+void Schema::Create(SqliteConnection& connection, const RandomState& random)
 {
     CreateLegacy(connection);
     UpgradeCash(connection);
+    UpgradeSimulation(connection, random);
 }
 
 void Schema::UpgradeCash(SqliteConnection& connection)

@@ -10,6 +10,8 @@ public:
     static nlohmann::json Object(const std::string& body, std::size_t count);
     static std::string String(const nlohmann::json& json, const std::string& key);
     static std::int64_t Integer(const nlohmann::json& json, const std::string& key);
+    static std::int64_t Nonnegative(const nlohmann::json& json, const std::string& key);
+    static bool Boolean(const nlohmann::json& json, const std::string& key);
 };
 
 class JsonBuilder {
@@ -19,6 +21,8 @@ public:
     static nlohmann::json JournalEntries(const std::vector<JournalEntry>& entries);
     static nlohmann::json ProductValue(const Product& product);
     static nlohmann::json State(const GameState& state);
+    static nlohmann::json RuleValue(const AutomationRule& rule);
+    static nlohmann::json JobValue(const SimulationJob& job);
     static nlohmann::json OperationValue(const Operation& operation);
     static nlohmann::json Operations(const std::vector<Operation>& operations);
     static nlohmann::json Differences(const std::vector<Discrepancy>& differences);
@@ -72,6 +76,27 @@ std::int64_t JsonCodec::Number(const std::string& text)
     return value;
 }
 
+std::int64_t JsonInput::Nonnegative(const nlohmann::json& json, const std::string& key)
+{
+    const auto found = json.find(key);
+    const auto end = json.end();
+    if (found == end) throw std::invalid_argument("Отсутствует поле: " + key);
+    const bool integer = found->is_number_integer();
+    const auto maximum = (std::numeric_limits<std::int64_t>::max)();
+    if (!integer || *found < 0 || *found > maximum) throw std::invalid_argument("Ожидается целое неотрицательное число: " + key);
+    return found->get<std::int64_t>();
+}
+
+bool JsonInput::Boolean(const nlohmann::json& json, const std::string& key)
+{
+    const auto found = json.find(key);
+    const auto end = json.end();
+    if (found == end) throw std::invalid_argument("Отсутствует поле: " + key);
+    const bool boolean = found->is_boolean();
+    if (!boolean) throw std::invalid_argument("Ожидается логическое значение: " + key);
+    return found->get<bool>();
+}
+
 std::string JsonBuilder::OperationName(OperationType type)
 {
     switch (type) {
@@ -84,6 +109,8 @@ std::string JsonBuilder::OperationName(OperationType type)
     case OperationType::RentAccrued: return "rent_accrued";
     case OperationType::DebtPayment: return "debt_payment";
     case OperationType::DayClosed: return "day_closed";
+    case OperationType::AutoSupplyRejected: return "auto_supply_rejected";
+    case OperationType::AutomationRuleChanged: return "automation_rule_changed";
     }
     throw std::runtime_error("Некорректный тип операции в сохранении.");
 }
@@ -91,7 +118,7 @@ std::string JsonBuilder::OperationName(OperationType type)
 int JsonCodec::OperationTypeIndex(const std::string& name)
 {
     if (name.empty()) return -1;
-    for (int index = 0; index <= 8; ++index) {
+    for (int index = 0; index <= 10; ++index) {
         const auto type = static_cast<OperationType>(index);
         const auto current = JsonBuilder::OperationName(type);
         if (name == current) return index;
@@ -130,6 +157,12 @@ nlohmann::json JsonBuilder::State(const GameState& state)
     }
     result["used"] = used;
     result["products"] = products;
+    auto rules = nlohmann::json::array();
+    for (const auto& rule : state.rules) {
+        const auto item = RuleValue(rule);
+        rules.push_back(item);
+    }
+    result["rules"] = rules;
     auto development = nlohmann::json::array();
     for (const auto& stage : state.development) {
         nlohmann::json item;
@@ -173,7 +206,118 @@ nlohmann::json JsonBuilder::OperationValue(const Operation& operation)
     item["priceBefore"] = std::to_string(operation.priceBefore);
     item["priceAfter"] = std::to_string(operation.priceAfter);
     item["reason"] = operation.reason;
+    if (operation.type == OperationType::AutoSupplyRejected && operation.quantity > 0 && operation.price > 0) {
+        const auto maximum = (std::numeric_limits<std::int64_t>::max)();
+        if (operation.quantity > maximum / operation.price) throw std::overflow_error("Некорректная стоимость отклонённого заказа.");
+        const auto requested = operation.quantity * operation.price;
+        item["requestedTotal"] = std::to_string(requested);
+    }
+    item["hasRuleChange"] = operation.hasRuleChange;
+    if (operation.hasRuleChange) {
+        item["ruleBefore"] = RuleValue(operation.ruleBefore);
+        item["ruleAfter"] = RuleValue(operation.ruleAfter);
+    }
     return item;
+}
+
+nlohmann::json JsonBuilder::RuleValue(const AutomationRule& rule)
+{
+    nlohmann::json item;
+    item["pointId"] = rule.pointId;
+    item["productId"] = rule.productId;
+    item["enabled"] = rule.enabled;
+    item["threshold"] = rule.threshold;
+    item["target"] = rule.target;
+    return item;
+}
+
+nlohmann::json JsonBuilder::JobValue(const SimulationJob& job)
+{
+    nlohmann::json item;
+    item["id"] = job.id;
+    item["startDay"] = job.startDay;
+    item["requestedDays"] = job.requestedDays;
+    item["completedDays"] = job.completedDays;
+    item["error"] = job.error;
+    switch (job.status) {
+    case JobStatus::Queued: item["status"] = "queued"; break;
+    case JobStatus::Running: item["status"] = "running"; break;
+    case JobStatus::Stopping: item["status"] = "stopping"; break;
+    case JobStatus::Completed: item["status"] = "completed"; break;
+    case JobStatus::Cancelled: item["status"] = "cancelled"; break;
+    case JobStatus::Interrupted: item["status"] = "interrupted"; break;
+    case JobStatus::Failed: item["status"] = "failed"; break;
+    }
+    return item;
+}
+
+AutomationCommand JsonCodec::DecodeAutomation(const std::string& body)
+{
+    const auto json = JsonInput::Object(body, 6);
+    AutomationCommand command;
+    command.id = JsonInput::String(json, "id");
+    command.rule.pointId = JsonInput::Integer(json, "pointId");
+    command.rule.productId = JsonInput::String(json, "productId");
+    command.rule.enabled = JsonInput::Boolean(json, "enabled");
+    command.rule.threshold = JsonInput::Nonnegative(json, "threshold");
+    command.rule.target = JsonInput::Nonnegative(json, "target");
+    return command;
+}
+
+SimulationCommand JsonCodec::DecodeSimulation(const std::string& body)
+{
+    const auto json = JsonInput::Object(body, 3);
+    SimulationCommand command;
+    command.id = JsonInput::String(json, "id");
+    command.expectedDay = JsonInput::Integer(json, "expectedDay");
+    command.days = JsonInput::Integer(json, "days");
+    return command;
+}
+
+std::string JsonCodec::Job(const std::optional<SimulationJob>& job)
+{
+    nlohmann::json json;
+    if (job) json["job"] = JsonBuilder::JobValue(*job);
+    else json["job"] = nullptr;
+    return json.dump();
+}
+
+std::string JsonCodec::Automation(const AutomationSnapshot& snapshot)
+{
+    nlohmann::json json;
+    json["revision"] = std::to_string(snapshot.revision);
+    auto rules = nlohmann::json::array();
+    for (const auto& rule : snapshot.rules) {
+        const auto item = JsonBuilder::RuleValue(rule);
+        rules.push_back(item);
+    }
+    json["rules"] = rules;
+    json["attempts"] = JsonBuilder::Operations(snapshot.attempts);
+    return json.dump();
+}
+
+std::string JsonCodec::Summary(const DaySummary& summary)
+{
+    nlohmann::json json;
+    json["day"] = summary.day;
+    json["pointId"] = summary.pointId;
+    json["requests"] = summary.requests;
+    json["purchasesCount"] = summary.purchasesCount;
+    json["unfulfilled"] = summary.unfulfilled;
+    json["revenue"] = std::to_string(summary.revenue);
+    json["purchases"] = std::to_string(summary.purchases);
+    json["rent"] = std::to_string(summary.rent);
+    json["result"] = std::to_string(summary.result);
+    json["cash"] = std::to_string(summary.cash);
+    json["wallet"] = std::to_string(summary.wallet);
+    auto products = nlohmann::json::array();
+    for (const auto& product : summary.products) {
+        const auto item = JsonBuilder::ProductValue(product);
+        products.push_back(item);
+    }
+    json["products"] = products;
+    json["automation"] = JsonBuilder::Operations(summary.automation);
+    return json.dump();
 }
 
 nlohmann::json JsonBuilder::Operations(const std::vector<Operation>& operations)

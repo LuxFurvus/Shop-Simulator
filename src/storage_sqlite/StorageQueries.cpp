@@ -13,10 +13,10 @@ public:
 void TableSelection::Validate(const TableQuery& query)
 {
     const auto length = query.search.size();
-    if (query.page < 1 || query.page > 1000000000 || length > 800 || query.fromDay < 0 || query.toDay < 0 || query.pointId < 0 || query.type < -1 || query.type > 8 || (query.toDay != 0 && query.fromDay > query.toDay)) {
+    if (query.page < 1 || query.page > 1000000000 || length > 800 || query.fromDay < 0 || query.toDay < 0 || query.pointId < 0 || query.type < -1 || query.type > 10 || (query.toDay != 0 && query.fromDay > query.toDay)) {
         throw std::invalid_argument("Некорректные параметры страницы или диапазона дней.");
     }
-    if (query.source != "" && query.source != "manual" && query.source != "system") {
+    if (query.source != "" && query.source != "manual" && query.source != "system" && query.source != "automation" && query.source != "simulation") {
         throw std::invalid_argument("Неизвестный источник операции.");
     }
 }
@@ -97,11 +97,11 @@ OperationPage StorageSqlite::Operations(const TableQuery& query)
     else if (query.sort == "walletDelta") sort = "(o.wallet_after-o.wallet_before)";
     else throw std::invalid_argument("Неизвестная сортировка операций.");
     const std::string where = R"sql( WHERE
- (?1='' OR instr(shop_fold(CAST(o.id AS TEXT) || ' ' || COALESCE(l.product_name,p.product_name,'') || ' ' || o.reason),shop_fold(?1))>0)
+ (?1='' OR instr(shop_fold(CAST(o.id AS TEXT) || ' ' || COALESCE(l.product_name,p.product_name,a.product_name,'') || ' ' || o.reason),shop_fold(?1))>0)
  AND (?2=0 OR o.day>=?2) AND (?3=0 OR o.day<=?3) AND (?4=-1 OR o.type=?4)
- AND (?5='' OR COALESCE(l.product_id,p.product_id,'')=?5)
+ AND (?5='' OR COALESCE(l.product_id,p.product_id,a.product_id,'')=?5)
  AND (?6=0 OR o.point_id=?6) AND (?7='' OR o.source=?7) )sql";
-    const std::string joins = " FROM operations o LEFT JOIN operation_lines l ON l.operation_id=o.id LEFT JOIN price_changes p ON p.operation_id=o.id ";
+    const std::string joins = " FROM operations o LEFT JOIN operation_lines l ON l.operation_id=o.id LEFT JOIN price_changes p ON p.operation_id=o.id LEFT JOIN rule_changes a ON a.operation_id=o.id ";
     OperationPage page;
     const auto state = LoadState();
     page.revision = state.revision;
@@ -172,11 +172,11 @@ JournalPage StorageSqlite::Journal(const TableQuery& query)
     else if (query.sort == "walletDelta") sort = "(o.wallet_after-o.wallet_before)";
     else throw std::invalid_argument("Неизвестная сортировка журнала.");
     const std::string where = R"sql( WHERE
- (?1='' OR instr(shop_fold(CAST(o.id AS TEXT) || ' ' || COALESCE(l.product_name,p.product_name,'') || ' ' || o.reason),shop_fold(?1))>0)
+ (?1='' OR instr(shop_fold(CAST(o.id AS TEXT) || ' ' || COALESCE(l.product_name,p.product_name,a.product_name,'') || ' ' || o.reason),shop_fold(?1))>0)
  AND (?2=0 OR o.day>=?2) AND (?3=0 OR o.day<=?3) AND (?4=-1 OR o.type=?4)
- AND (?5='' OR COALESCE(l.product_id,p.product_id,'')=?5)
+ AND (?5='' OR COALESCE(l.product_id,p.product_id,a.product_id,'')=?5)
  AND (?6=0 OR o.point_id=?6) AND (?7='' OR o.source=?7) )sql";
-    const std::string joins = " FROM journal_entries o LEFT JOIN operation_lines l ON l.operation_id=o.id LEFT JOIN price_changes p ON p.operation_id=o.id ";
+    const std::string joins = " FROM journal_entries o LEFT JOIN operation_lines l ON l.operation_id=o.id LEFT JOIN price_changes p ON p.operation_id=o.id LEFT JOIN rule_changes a ON a.operation_id=o.id ";
     JournalPage page;
     const auto state = LoadState();
     page.revision = state.revision;

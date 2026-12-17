@@ -54,10 +54,19 @@ void JournalReplay::Trade(ReplayState& replay, const Operation& operation, Produ
         throw std::overflow_error("Произведение цены и количества превышает допустимый диапазон.");
     }
     const auto total = operation.quantity * operation.price;
-    const bool supply = operation.type == OperationType::Supply;
+    const bool rejectedSupply = operation.type == OperationType::AutoSupplyRejected;
+    const bool supply = operation.type == OperationType::Supply || rejectedSupply;
     const auto price = supply ? product.purchasePrice : product.retailPrice;
     Check(replay, operation, "historical_price", "Историческая цена не соответствует состоянию товара перед операцией.", price, operation.price);
-    if (operation.type == OperationType::Unfulfilled) {
+    if (rejectedSupply) {
+        std::int64_t used = 0;
+        for (const auto& item : state.products) used = Add(used, item.stock);
+        const auto available = Add(state.capacity, -used);
+        Require(replay, operation, total > state.cash || operation.quantity > available, "automation_rejection", "Автозаказ отклонён без нехватки денег или места.");
+        Check(replay, operation, "total", "Отказ автозакупки не должен иметь финансовой суммы.", 0, operation.total);
+        const bool explained = !operation.reason.empty();
+        Require(replay, operation, explained, "missing_reason", "У отказа автозакупки должна быть причина.");
+    } else if (operation.type == OperationType::Unfulfilled) {
         Require(replay, operation, operation.quantity > product.stock, "unfulfilled_stock", "Отказ покупателю допустим только при недостаточном остатке.");
         Check(replay, operation, "total", "Отказ покупателю не должен иметь финансовой суммы.", 0, operation.total);
         const bool explained = !operation.reason.empty();
@@ -80,6 +89,24 @@ void JournalReplay::Trade(ReplayState& replay, const Operation& operation, Produ
         if (!supply) state.revenue = Add(state.revenue, total);
     }
     Check(replay, operation, "stock_after", "Остаток после операции не соответствует её содержимому.", product.stock, operation.stockAfter);
+}
+
+void JournalReplay::Rule(ReplayState& replay, const Operation& operation)
+{
+    Check(replay, operation, "total", "Изменение правила не должно иметь финансовой суммы.", 0, operation.total);
+    for (auto& rule : replay.state.rules) {
+        if (rule.productId != operation.productId) continue;
+        const auto& before = operation.ruleBefore;
+        const auto& after = operation.ruleAfter;
+        Require(replay, operation, rule.enabled == before.enabled && rule.threshold == before.threshold && rule.target == before.target, "rule_before", "Предыдущее правило не соответствует журналу.");
+        const bool valid = after.pointId == replay.state.pointId && after.productId == rule.productId && after.threshold >= 0 && after.target >= after.threshold && after.target <= replay.state.capacity && (!after.enabled || after.threshold >= 1);
+        Require(replay, operation, valid, "rule_values", "Новое правило имеет недопустимые параметры.");
+        const bool changed = before.enabled != after.enabled || before.threshold != after.threshold || before.target != after.target;
+        Require(replay, operation, changed, "rule_unchanged", "Запись изменения правила должна менять его значения.");
+        rule = after;
+        return;
+    }
+    Require(replay, operation, false, "rule_product", "В журнале указан товар без правила.");
 }
 
 void JournalReplay::Event(ReplayState& replay, const Operation& operation, Product* product)
@@ -134,17 +161,26 @@ void JournalReplay::ApplyCurrent(ReplayState& replay, const Operation& operation
     Check(replay, operation, "point", "Операция относится к другой точке.", state.pointId, operation.pointId);
     Require(replay, operation, operation.id > replay.lastId, "order", "Нарушен порядок идентификаторов операций.");
     const auto type = static_cast<int>(operation.type);
-    Require(replay, operation, type >= 0 && type <= 8, "operation_type", "Неизвестный тип операции.");
+    const auto lastType = operation.modelVersion >= 4 ? 10 : 8;
+    Require(replay, operation, type >= 0 && type <= lastType, "operation_type", "Неизвестный тип операции.");
     const bool paymentAllowed = operation.modelVersion == 2 || operation.type != OperationType::DebtPayment;
     Require(replay, operation, paymentAllowed, "payment_removed", "В новой денежной модели отдельная оплата долга недопустима.");
-    const bool trade = operation.type == OperationType::Supply || operation.type == OperationType::Sale || operation.type == OperationType::Unfulfilled;
+    const bool trade = operation.type == OperationType::Supply || operation.type == OperationType::Sale || operation.type == OperationType::Unfulfilled || operation.type == OperationType::AutoSupplyRejected;
     const bool price = operation.type == OperationType::PriceChange;
+    const bool rule = operation.type == OperationType::AutomationRuleChanged;
     Require(replay, operation, operation.hasProductLine == trade, "product_line", "Наличие товарной строки не соответствует типу операции.");
     Require(replay, operation, operation.hasPriceChange == price, "price_details", "Наличие записи изменения цены не соответствует типу операции.");
-    const bool manual = trade || price || operation.type == OperationType::Withdrawal;
+    Require(replay, operation, operation.hasRuleChange == rule, "rule_details", "Наличие записи изменения правила не соответствует типу операции.");
+    const bool manual = trade || price || operation.type == OperationType::Withdrawal || rule;
     const std::string source = manual ? "manual" : "system";
-    Require(replay, operation, operation.source == source, "source", "Источник действия не соответствует типу операции.");
-    if (type >= 4 || (operation.modelVersion == 3 && operation.type != OperationType::Opening)) {
+    bool validSource = operation.source == source;
+    if (operation.modelVersion >= 4) {
+        if (operation.type == OperationType::Supply) validSource = operation.source == "manual" || operation.source == "automation";
+        if (operation.type == OperationType::Sale || operation.type == OperationType::Unfulfilled) validSource = operation.source == "manual" || operation.source == "simulation";
+        if (operation.type == OperationType::AutoSupplyRejected) validSource = operation.source == "automation";
+    }
+    Require(replay, operation, validSource, "source", "Источник действия не соответствует типу операции.");
+    if (type >= 4 || (operation.modelVersion >= 3 && operation.type != OperationType::Opening)) {
         const bool hasCommand = !operation.commandId.empty();
         Require(replay, operation, hasCommand, "missing_command", "У новой операции отсутствует идентификатор команды.");
     }
@@ -162,9 +198,9 @@ void JournalReplay::ApplyCurrent(ReplayState& replay, const Operation& operation
     for (auto& candidate : state.products) {
         if (candidate.id == operation.productId) product = &candidate;
     }
-    if (trade || price) Require(replay, operation, product != nullptr, "product", "Указан неизвестный товар.");
+    if (trade || price || rule) Require(replay, operation, product != nullptr, "product", "Указан неизвестный товар.");
     if (price) Require(replay, operation, operation.priceProductId == operation.productId, "price_product", "Товар в записи изменения цены не совпадает с операцией.");
-    if (!trade && !price) {
+    if (!trade && !price && !rule) {
         const bool noProduct = operation.productId.empty();
         Require(replay, operation, noProduct, "unexpected_product", "У операции без товара обнаружены товарные данные.");
     }
@@ -173,15 +209,16 @@ void JournalReplay::ApplyCurrent(ReplayState& replay, const Operation& operation
         replay.complete = false;
         return;
     }
-    if (trade && product != nullptr) Trade(replay, operation, *product);
+    if (rule && product != nullptr) Rule(replay, operation);
+    else if (trade && product != nullptr) Trade(replay, operation, *product);
     else Event(replay, operation, product);
     if (!replay.complete) return;
     if (price || operation.type == OperationType::DayClosed) Check(replay, operation, "total", "Это событие не должно иметь финансовой суммы.", 0, operation.total);
-    if (trade || price || operation.type == OperationType::Withdrawal || operation.type == OperationType::DayClosed) state.revision = Add(state.revision, 1);
+    if (trade || price || rule || operation.type == OperationType::Withdrawal || operation.type == OperationType::DayClosed) state.revision = Add(state.revision, 1);
     Check(replay, operation, "cash_after", "Касса после операции не соответствует её содержимому.", state.cash, operation.cashAfter);
     Check(replay, operation, "debt_after", "Исторический долг после операции не соответствует её содержимому.", operation.modelVersion == 2 ? replay.legacyDebt : 0, operation.debtAfter);
     Check(replay, operation, "wallet_after", "Кошелёк после операции не соответствует её содержимому.", state.wallet, operation.walletAfter);
-    const bool nonnegative = (operation.modelVersion == 3 || state.cash >= 0) && replay.legacyDebt >= 0 && state.wallet >= 0;
+    const bool nonnegative = (operation.modelVersion >= 3 || state.cash >= 0) && replay.legacyDebt >= 0 && state.wallet >= 0;
     Require(replay, operation, nonnegative, "nonnegative_balances", "Кошелёк или исторический баланс вышел за допустимые пределы.");
     if (!nonnegative) replay.complete = false;
     std::int64_t used = 0;
@@ -199,7 +236,7 @@ void JournalReplay::ApplyCurrent(ReplayState& replay, const Operation& operation
 namespace shop {
 void JournalReplay::Apply(ReplayState& replay, const Operation& operation)
 {
-    const bool validVersion = operation.modelVersion == 2 || operation.modelVersion == 3;
+    const bool validVersion = operation.modelVersion == 2 || operation.modelVersion == 3 || operation.modelVersion == 4;
     const bool forward = replay.modelVersion <= operation.modelVersion;
     const bool sameClosingModel = !replay.rentAccrued || replay.modelVersion == operation.modelVersion;
     if (!validVersion || !forward || !sameClosingModel) {
