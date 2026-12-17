@@ -20,6 +20,7 @@ export class AccountingUi {
   #productRows = new Map();
   #journalRows = new Map();
   #drafts = new Map();
+  #pointDrafts = new Map();
   #emptyRows = new Map();
   #reportView = null;
   #reconcileSignature = "";
@@ -27,7 +28,7 @@ export class AccountingUi {
   #pages = { products: 1, journal: 1 };
   #pageCounts = { products: 0, journal: 0 };
   #runs = { products: 0, journal: 0, report: 0, detail: 0, reconciliation: 0 };
-  #names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Начисление аренды", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня", auto_supply_rejected: "Автозакупка отклонена", automation_rule_changed: "Изменение автозакупки" };
+  #names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Начисление аренды", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня", auto_supply_rejected: "Автозакупка отклонена", automation_rule_changed: "Изменение автозакупки", point_upgraded: "Улучшение магазина", expansion_expense: "Расход на открытие", point_opened: "Создание точки", transfer_out: "Исходящий перевод", transfer_in: "Входящий перевод", network_stage_changed: "Переход к сети", network_day_closed: "Общий день завершён" };
 
   #element(id) { return document.getElementById(id); }
 
@@ -329,7 +330,7 @@ export class AccountingUi {
       container.replaceChildren();
       const list = this.#make("dl", "detail-values", "");
       this.#detailValue(list, "Игровой день", operation.day);
-      this.#detailValue(list, "Точка", `Ларёк № ${operation.pointId}`);
+      this.#detailValue(list, "Точка", `Точка № ${operation.pointId}`);
       const source = OperationView.Source(operation.source);
       this.#detailValue(list, "Источник", source);
       this.#detailValue(list, "Команда", operation.commandId || "Запись Шага 1 / открытие игры");
@@ -391,7 +392,7 @@ export class AccountingUi {
     const heading = this.#make("p", "", "");
     const values = this.#make("div", "report-values", "");
     const amounts = new Map();
-    for (const [field, label] of [["revenue", "Выручка"], ["purchases", "Закупки"], ["rent", "Аренда"], ["expansion", "Расширение"], ["result", "Денежный результат"], ["withdrawals", "Изъятия (отдельно)"], ["walletChange", "Изменение кошелька"]]) {
+    for (const [field, label] of [["revenue", "Выручка"], ["purchases", "Закупки"], ["rent", "Аренда"], ["expansion", "Расширение"], ["result", "Денежный результат"], ["withdrawals", "Изъятия (отдельно)"], ["walletChange", "Изменение общего кошелька"], ["incomingTransfers", "Входящие переводы"], ["outgoingTransfers", "Исходящие переводы"]]) {
       const line = this.#make("p", "", label);
       const amount = this.#make("strong", "", "");
       line.append(amount);
@@ -504,7 +505,9 @@ export class AccountingUi {
     const expected = this.#state.revision;
     const run = ++this.#runs.reconciliation;
     const detached = this.#simulationRunning;
+    const scope = this.#element("reconcile-point");
     const query = detached ? {} : { expectedRevision: expected };
+    query.pointId = scope.value;
     const button = this.#element("reconcile");
     button.disabled = true;
     this.#panelStatus("reconciliation", "Восстанавливаем состояние по всей истории…", true, true);
@@ -671,7 +674,29 @@ export class AccountingUi {
     if (!this.#active) return;
     const previous = this.#state;
     const first = previous === null;
-    const changed = first || previous.revision !== state.revision;
+    const contextChanged = !first && previous.pointId !== state.pointId;
+    if (contextChanged) {
+      this.#pointDrafts.set(previous.pointId, this.#drafts);
+      const saved = this.#pointDrafts.get(state.pointId);
+      this.#drafts = saved || new Map();
+      this.#productRows.clear();
+      this.#journalRows.clear();
+      this.#emptyRows.clear();
+      this.#reportView = null;
+      this.#reconcileSignature = "";
+      this.#needsRead = { products: true, journal: true, report: true };
+      this.#loading = { products: false, journal: false, report: false };
+      this.#loaded = { products: false, journal: false, report: false };
+      this.#pages = { products: 1, journal: 1 };
+      for (const key of ["products", "journal", "report", "detail", "reconciliation"]) ++this.#runs[key];
+      for (const id of ["products-table", "journal-table", "report-result", "reconcile-result"]) {
+        const panel = this.#element(id);
+        panel.replaceChildren();
+      }
+      const dialog = this.#element("operation-dialog");
+      if (dialog.open) dialog.close();
+    }
+    const changed = first || contextChanged || previous.revision !== state.revision;
     const oldProducts = first ? "" : JSON.stringify(previous.products);
     const newProducts = JSON.stringify(state.products);
     const productsChanged = oldProducts !== newProducts;
@@ -681,7 +706,9 @@ export class AccountingUi {
     this.#syncing = false;
     const wallet = MoneyFormatter.Amount(state.wallet);
     this.#text("wallet", wallet);
-    this.#text("completed-days", `Завершённых дней: ${state.completedDays}. Расчёт: автозакупки → 30 покупателей → аренда 50 ₽.`);
+    const rent = MoneyFormatter.Amount(state.rent);
+    const requests = state.requestsPerDay;
+    this.#text("completed-days", `Завершённых общих дней: ${state.completedDays}. В выбранной точке: ${requests} запросов, аренда ${rent}.`);
     const to = this.#element("report-to");
     const from = this.#element("report-from");
     if (first) to.value = state.day;
@@ -710,7 +737,7 @@ export class AccountingUi {
         }
       }
     }
-    if (!this.#simulationRunning || first) {
+    if (!this.#simulationRunning || first || contextChanged) {
       if (this.#needsRead.products) this.#loadTable("products");
       if (this.#needsRead.journal) this.#loadTable("journal");
       if (this.#needsRead.report) this.#loadReport();
@@ -737,6 +764,10 @@ export class AccountingUi {
         });
       }
     }
+    const reconcileScope = this.#element("reconcile-point");
+    reconcileScope.addEventListener("change", () => this.#reconcile());
+    const reportScope = this.#element("report-point");
+    reportScope.addEventListener("change", () => this.#loadReport());
     const withdraw = this.#element("withdraw-form");
     withdraw.addEventListener("submit", event => {
       event.preventDefault();

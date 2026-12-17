@@ -45,6 +45,7 @@ std::optional<TradeCommand> Automation::Order(const GameState& state, const Auto
         if (product.id != rule.productId || product.stock >= rule.threshold) continue;
         TradeCommand order;
         order.id = commandId;
+        order.pointId = state.pointId;
         order.type = CommandType::Supply;
         order.productId = rule.productId;
         order.quantity = rule.target - product.stock;

@@ -15,8 +15,8 @@ public:
     virtual OperationPage Operations(const TableQuery& query) = 0;
     virtual std::optional<Operation> FindOperation(std::int64_t id) = 0;
     virtual std::vector<Operation> ReadOperationsAfter(std::int64_t id, int limit) = 0;
-    virtual std::optional<DaySummary> FindDaySummary(std::int64_t day) = 0;
-    virtual std::vector<Operation> LastAutomationAttempts() = 0;
+    virtual std::optional<DaySummary> FindDaySummary(std::int64_t day, std::int64_t pointId) = 0;
+    virtual std::vector<Operation> LastAutomationAttempts(std::int64_t pointId) = 0;
     virtual std::optional<SimulationJob> FindJob(const std::string& id) = 0;
 };
 }

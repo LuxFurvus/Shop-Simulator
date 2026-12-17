@@ -3,9 +3,12 @@ import { AccountingUi } from "/assets/accounting.js";
 import { MoneyFormatter } from "/assets/money.js";
 import { OperationView } from "/assets/operation_view.js";
 import { SimulationUi } from "/assets/simulation.js";
+import { NetworkUi } from "/assets/network.js";
 
 class UiController {
   #api;
+  #network;
+  #selectedPoint = 1;
   #accounting;
   #simulation;
   #simulationActive = false;
@@ -53,7 +56,8 @@ class UiController {
     if (document.body.dataset.lifecycle !== this.#lifecycle) document.body.dataset.lifecycle = this.#lifecycle;
     const busyValue = working ? "true" : "false";
     if (document.body.dataset.busy !== busyValue) document.body.dataset.busy = busyValue;
-    const blocked = this.#busy || this.#refreshing || this.#simulationActive || !running || this.#pending !== null || this.#state === null;
+    const pointMismatch = this.#state !== null && this.#state.pointId !== this.#selectedPoint;
+    const blocked = this.#busy || this.#refreshing || this.#simulationActive || !running || this.#pending !== null || this.#state === null || pointMismatch;
     const controls = document.querySelectorAll("#supply-form input, #supply-form select, #supply-form button, #sale-form input, #sale-form select, #sale-form button");
     if (blocked && this.#blockedFocus === null) {
       const focused = document.activeElement;
@@ -66,6 +70,8 @@ class UiController {
     this.#accounting.setBlocked(blocked);
     this.#accounting.setActive(running);
     this.#simulation.setBlocked(blocked);
+    const switchBlocked = this.#busy || this.#refreshing || !running || this.#pending !== null || this.#state === null;
+    this.#network.setBlocked(blocked, switchBlocked);
     const exit = this.#element("exit");
     const exitDisabled = this.#busy || !running;
     if (exit.disabled !== exitDisabled) exit.disabled = exitDisabled;
@@ -132,7 +138,9 @@ class UiController {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
     svg.setAttribute("aria-hidden", "true");
-    use.setAttribute("href", `#${productId}-icon`);
+    const known = productId === "bread" || productId === "milk" || productId === "water";
+    const icon = known ? productId : "water";
+    use.setAttribute("href", `#${icon}-icon`);
     svg.append(use);
     return svg;
   }
@@ -238,40 +246,6 @@ class UiController {
     this.#prices();
   }
 
-  #renderDevelopment(stages) {
-    const container = this.#element("development-stages");
-    const nodes = [];
-    const keys = new Set();
-    for (const stage of stages) {
-      keys.add(stage.title);
-      let view = this.#stageViews.get(stage.title);
-      if (!view) {
-        const card = this.#make("article", "development-stage", "");
-        const heading = this.#make("h3", "", stage.title);
-        const description = this.#make("p", "", stage.description);
-        const list = this.#make("ul", "", "");
-        card.append(heading, description, list);
-        view = { card, heading, description, list, items: [] };
-        this.#stageViews.set(stage.title, view);
-      }
-      this.#setText(view.heading, stage.title);
-      this.#setText(view.description, stage.description);
-      const items = [];
-      for (let index = 0; index < stage.requirements.length; ++index) {
-        let item = view.items[index];
-        if (!item) item = this.#make("li", "", "");
-        this.#setText(item, stage.requirements[index]);
-        items.push(item);
-      }
-      this.#syncChildren(view.list, items);
-      view.items = items;
-      nodes.push(view.card);
-    }
-    this.#syncChildren(container, nodes);
-    for (const key of this.#stageViews.keys()) {
-      if (!keys.has(key)) this.#stageViews.delete(key);
-    }
-  }
 
   #prices() {
     if (this.#state === null) return;
@@ -292,8 +266,9 @@ class UiController {
     if (this.#state !== null) {
       const previous = BigInt(this.#state.revision);
       if (revision < previous) return false;
-      if (revision === previous) return true;
+      if (revision === previous && state.pointId === this.#state.pointId) return true;
     }
+    if (state.pointId !== this.#selectedPoint) return false;
     const previousState = this.#state;
     this.#state = state;
     const cash = MoneyFormatter.Amount(state.cash);
@@ -314,11 +289,17 @@ class UiController {
     const oldProducts = previousState === null ? "" : JSON.stringify(previousState.products);
     const newProducts = JSON.stringify(state.products);
     if (oldProducts !== newProducts) this.#renderProducts();
-    const caption = state.used === 0 ? "Полки пока пусты. Начните с небольшой поставки." : "Ларёк открыт. На полках — ваши товары, у прилавка — новые возможности.";
+    const caption = state.used === 0 ? "Полки пока пусты. Начните с небольшой поставки." : "Точка открыта. На полках — ваши товары, у прилавка — новые возможности.";
     if (previousState === null || (previousState.used === 0) !== (state.used === 0)) this.#text("scene-caption", caption);
-    const oldDevelopment = previousState === null ? "" : JSON.stringify(previousState.development);
-    const newDevelopment = JSON.stringify(state.development);
-    if (oldDevelopment !== newDevelopment) this.#renderDevelopment(state.development);
+    this.#network.updateState(state, this.#simulationActive);
+    this.#text("scene-title", state.pointName);
+    document.title = `${state.pointName} · Shop Simulator`;
+    const stages = ["Ларёк", "Магазин", "Сеть"];
+    this.#text("scene-stage", stages[state.stage]);
+    const scene = this.#element("scene");
+    scene.dataset.stage = state.stage;
+    const sign = document.querySelector(".store-sign span");
+    sign.textContent = `${state.products.length} товаров · ${state.pointName}`;
     return true;
   }
 
@@ -326,14 +307,14 @@ class UiController {
     const table = this.#element("operations");
     const nodes = [];
     const keys = new Set();
-    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня", auto_supply_rejected: "Автозакупка отклонена", automation_rule_changed: "Изменение автозакупки" };
+    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня", auto_supply_rejected: "Автозакупка отклонена", automation_rule_changed: "Изменение автозакупки", point_upgraded: "Улучшение магазина", expansion_expense: "Расход на открытие", point_opened: "Создание точки", transfer_out: "Исходящий перевод", transfer_in: "Входящий перевод", network_stage_changed: "Переход к сети", network_day_closed: "Общий день завершён" };
     for (const operation of operations) {
       keys.add(operation.id);
       const existing = this.#operationRows.get(operation.id);
       if (existing) { nodes.push(existing); continue; }
       const row = this.#make("tr", "", "");
       const number = this.#make("td", "", `№ ${operation.id}`);
-      const day = this.#make("span", "operation-sub", `День ${operation.day}`);
+      const day = this.#make("span", "operation-sub", `День ${operation.day} · точка № ${operation.pointId}`);
       number.append(day);
       const kindCell = this.#make("td", "", "");
       const kind = this.#make("span", "operation-kind", names[operation.type]);
@@ -406,7 +387,13 @@ class UiController {
       const validDay = pending.path === "/api/end-day" && Number.isInteger(pending.command.expectedDay);
       const validSimulation = pending.path === "/api/simulation" && Number.isInteger(pending.command.expectedDay) && Number.isInteger(pending.command.days);
       const validRule = pending.path === "/api/automation" && typeof pending.command.productId === "string" && typeof pending.command.enabled === "boolean" && Number.isInteger(pending.command.pointId) && Number.isInteger(pending.command.threshold) && Number.isInteger(pending.command.target);
-      if ((validTrade || validWithdraw || validPrice || validDay || validSimulation || validRule) && typeof pending.command.id === "string") {
+      const validDevelopment = pending.path === "/api/development/upgrade" || pending.path === "/api/development/open-point" || pending.path === "/api/transfer";
+      if ((validTrade || validWithdraw || validPrice || validDay || validSimulation || validRule || validDevelopment) && typeof pending.command.id === "string") {
+        if (!validDay && !validSimulation && pending.command.pointId === undefined) pending.command.pointId = 1;
+        if (!validDay && !validSimulation) {
+          this.#selectedPoint = pending.command.pointId;
+          this.#api.setPointId(this.#selectedPoint);
+        }
         this.#pending = pending;
       }
     } catch {
@@ -483,7 +470,7 @@ class UiController {
 
   async #submit(kind, event) {
     event.preventDefault();
-    if (this.#busy || this.#lifecycle !== "running" || this.#pending !== null || this.#refreshing) return;
+    if (this.#busy || this.#lifecycle !== "running" || this.#pending !== null || this.#refreshing || this.#state === null || this.#state.pointId !== this.#selectedPoint) return;
     const input = this.#element(`${kind}-quantity`);
     const quantity = Number(input.value);
     const integer = Number.isInteger(quantity);
@@ -493,7 +480,7 @@ class UiController {
     }
     const product = this.#element(`${kind}-product`);
     const id = crypto.randomUUID();
-    this.#pending = { path: `/api/${kind}`, command: { id, productId: product.value, quantity } };
+    this.#pending = { path: `/api/${kind}`, command: { id, pointId: this.#selectedPoint, productId: product.value, quantity } };
     this.#savePending();
     await this.#sendPending();
   }
@@ -520,6 +507,10 @@ class UiController {
       this.#pending = null;
       this.#savePending();
       if (response.accepted && pending.path === "/api/automation") this.#simulation.confirmRule(pending.command.productId);
+      if (response.state.pointId !== this.#selectedPoint) {
+        this.#selectedPoint = response.state.pointId;
+        this.#api.setPointId(this.#selectedPoint);
+      }
       const applied = this.#applySnapshot(response.state, response.journalEntries);
       if (applied && response.accepted && pending.path === "/api/price") {
         this.#accounting.confirmPrice(pending.command.productId, pending.command.retailPrice);
@@ -567,12 +558,28 @@ class UiController {
   }
 
   async #queue(path, fields) {
-    if (this.#busy || this.#refreshing || this.#lifecycle !== "running" || this.#pending !== null) return;
+    if (this.#busy || this.#refreshing || this.#lifecycle !== "running" || this.#pending !== null || this.#state === null || this.#state.pointId !== this.#selectedPoint) return;
     const id = crypto.randomUUID();
-    this.#pending = { path, command: { id, ...fields } };
+    const global = path === "/api/end-day" || path === "/api/simulation";
+    const scoped = global ? fields : { pointId: this.#selectedPoint, ...fields };
+    this.#pending = { path, command: { id, ...scoped } };
     this.#savePending();
     await this.#sendPending();
   }
+  async #switchPoint(point) {
+    if (this.#busy || this.#refreshing || this.#pending !== null || this.#lifecycle !== "running") return;
+    this.#selectedPoint = point;
+    this.#api.setPointId(point);
+    this.#blockedFocus = null;
+    for (const kind of ["supply", "sale"]) {
+      const input = this.#element(`${kind}-quantity`);
+      input.value = kind === "supply" ? 10 : 3;
+    }
+    const withdrawal = this.#element("withdraw-amount");
+    withdrawal.value = "";
+    await this.#refresh(true);
+  }
+
   #simulationActivity(active) {
     this.#simulationActive = active;
     this.#accounting.setSimulationRunning(active);
@@ -582,6 +589,7 @@ class UiController {
   constructor() {
     const meta = document.querySelector('meta[name="session-token"]');
     this.#api = new ApiClient(meta.content);
+    this.#network = new NetworkUi(this.#api, (path, command) => this.#queue(path, command), point => this.#switchPoint(point));
     this.#accounting = new AccountingUi(this.#api, (path, command) => this.#queue(path, command), () => this.#requestResync());
     this.#simulation = new SimulationUi(this.#api, (path, command) => this.#queue(path, command), active => this.#simulationActivity(active), () => this.#refresh(false));
   }
@@ -591,6 +599,7 @@ class UiController {
 
   start() {
     this.#accounting.start();
+    this.#network.start();
     for (const kind of ["supply", "sale"]) {
       const form = this.#element(`${kind}-form`);
       form.addEventListener("submit", event => this.#submit(kind, event));

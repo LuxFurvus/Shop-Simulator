@@ -12,6 +12,7 @@ export class ApiError extends Error {
 
 export class ApiClient {
   #token;
+  #pointId = 1;
 
   async #request(path, method, payload) {
     const controller = new AbortController();
@@ -45,8 +46,10 @@ export class ApiClient {
     this.#token = token;
   }
 
+  setPointId(pointId) { this.#pointId = pointId; }
+
   state() {
-    return this.#request("/api/state", "GET", null);
+    return this.query("/api/state", { pointId: this.#pointId });
   }
 
   operations() {
@@ -54,7 +57,9 @@ export class ApiClient {
   }
 
   query(path, values) {
-    const parameters = new URLSearchParams(values);
+    const scoped = path === "/api/products" || path === "/api/automation" || path.startsWith("/api/days/");
+    const queryValues = scoped ? { pointId: this.#pointId, ...values } : values;
+    const parameters = new URLSearchParams(queryValues);
     const query = parameters.toString();
     const url = query ? `${path}?${query}` : path;
     return this.#request(url, "GET", null);

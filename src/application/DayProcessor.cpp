@@ -5,6 +5,7 @@
 #include <shop/Ledger.h>
 #include <limits>
 #include <stdexcept>
+#include <shop/StateModel.h>
 
 namespace shop {
 void DayProcessor::Trade(IStorage& storage, GameState& state, const TradeCommand& command, const std::string& source)
@@ -38,42 +39,79 @@ SimulationJob DayProcessor::Run(IStorage& storage, const SimulationJob& job)
         const auto day = state.day;
         const auto dayText = std::to_string(day);
         const auto commandId = job.id + "-day-" + dayText;
-        // Catalog order, independent of browser sorting and rule storage order.
-        const auto products = state.products;
-        const auto rules = state.rules;
-        for (const auto& product : products) {
-            for (const auto& rule : rules) {
-                if (rule.productId != product.id) continue;
-                const auto order = Automation::Order(state, rule, commandId);
-                if (order) Trade(storage, state, *order, "automation");
-                break;
+        const auto points = state.points;
+        for (const auto& point : points) {
+            StateModel::Select(state, point.id);
+            const auto products = state.products;
+            const auto rules = state.rules;
+            for (const auto& product : products) {
+                for (const auto& rule : rules) {
+                    if (rule.productId != product.id) continue;
+                    const auto order = Automation::Order(state, rule, commandId);
+                    if (order) Trade(storage, state, *order, "automation");
+                    break;
+                }
             }
+            StateModel::Store(state);
         }
-        const auto random = storage.LoadRandom();
-        const auto customers = Simulation::Customers(state.products, random);
-        for (const auto& productId : customers.products) {
-            TradeCommand command;
-            command.id = commandId;
-            command.type = CommandType::Sale;
-            command.productId = productId;
-            command.quantity = 1;
-            Trade(storage, state, command, "simulation");
+        auto random = storage.LoadRandom();
+        for (const auto& point : points) {
+            StateModel::Select(state, point.id);
+            const auto customers = Simulation::Customers(state.products, random);
+            for (const auto& productId : customers.products) {
+                TradeCommand command;
+                command.id = commandId;
+                command.pointId = point.id;
+                command.type = CommandType::Sale;
+                command.productId = productId;
+                command.quantity = 1;
+                Trade(storage, state, command, "simulation");
+            }
+            random = customers.random;
+            StateModel::Store(state);
         }
-        EndDayCommand close;
-        close.id = commandId;
-        close.expectedDay = day;
-        const auto decision = TradeRules::EndDay(state, close);
-        if (!decision.accepted) throw std::runtime_error(decision.message);
-        Command normalized;
-        normalized.id = commandId;
-        normalized.type = CommandType::EndDay;
-        normalized.expectedDay = day;
-        const auto operations = Ledger::FromAction(state, normalized, decision);
-        for (const auto& operation : operations) storage.Append(operation);
-        storage.SaveState(decision.state);
-        storage.SaveRandom(customers.random);
-        const auto summary = storage.SummarizeDay(day);
-        storage.SaveDaySummary(summary);
+        for (const auto& point : points) {
+            StateModel::Select(state, point.id);
+            EndDayCommand close;
+            close.id = commandId;
+            close.expectedDay = day;
+            auto decision = TradeRules::EndDay(state, close);
+            if (!decision.accepted) throw std::runtime_error(decision.message);
+            Command normalized;
+            normalized.id = commandId;
+            normalized.type = CommandType::EndDay;
+            normalized.pointId = point.id;
+            normalized.expectedDay = day;
+            const auto operations = Ledger::FromAction(state, normalized, decision);
+            for (const auto& operation : operations) storage.Append(operation);
+            decision.state.day = day;
+            decision.state.completedDays = state.completedDays;
+            state = decision.state;
+            StateModel::Store(state);
+        }
+        StateModel::Select(state, 1);
+        Operation closed;
+        closed.type = OperationType::NetworkDayClosed;
+        closed.day = day;
+        closed.pointId = 1;
+        closed.source = "system";
+        closed.commandId = commandId;
+        closed.cashBefore = state.cash;
+        closed.cashAfter = state.cash;
+        closed.walletBefore = state.wallet;
+        closed.walletAfter = state.wallet;
+        storage.Append(closed);
+        state.day = StateModel::Add(state.day, 1);
+        state.completedDays = StateModel::Add(state.completedDays, 1);
+        state.revision = StateModel::Add(state.revision, 1);
+        const auto totals = StateModel::Scope(state, 0);
+        (void)totals;
+        storage.SaveState(state);
+        storage.SaveRandom(random);
+        for (const auto& point : points) {
+            const auto summary = storage.SummarizeDay(day, point.id);
+            storage.SaveDaySummary(summary);
+        }
         auto progress = job;
         ++progress.completedDays;
         progress.status = progress.completedDays == progress.requestedDays ? JobStatus::Completed : JobStatus::Running;

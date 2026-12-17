@@ -3,6 +3,7 @@
 #include "OperationReader.h"
 #include <limits>
 #include <stdexcept>
+#include <shop/StateModel.h>
 
 namespace shop {
 class SummaryArithmetic {
@@ -84,11 +85,12 @@ void StorageSqlite::InterruptJobs()
     connection_->Execute("UPDATE simulation_jobs SET status=5,error='Программа закрылась до завершения пакета. Завершённые дни сохранены; пакет остановлен.' WHERE status IN (0,1,2)");
 }
 
-DaySummary StorageSqlite::SummarizeDay(std::int64_t day)
+DaySummary StorageSqlite::SummarizeDay(std::int64_t day, std::int64_t pointId)
 {
     DaySummary summary;
     summary.day = day;
-    const auto state = LoadState();
+    auto state = LoadState();
+    StateModel::Select(state, pointId);
     summary.pointId = state.pointId;
     summary.cash = state.cash;
     summary.wallet = state.wallet;
@@ -99,9 +101,11 @@ DaySummary StorageSqlite::SummarizeDay(std::int64_t day)
  COALESCE(SUM(CASE WHEN source='simulation' AND type=3 THEN 1 ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN type=2 THEN total ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN type=1 THEN total ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN type=6 THEN total ELSE 0 END),0)
- FROM operations WHERE day=?)sql");
+ COALESCE(SUM(CASE WHEN type=6 THEN total ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN type IN (11,12) THEN total ELSE 0 END),0)
+ FROM operations WHERE day=? AND point_id=?)sql");
     totals.Bind(1, day);
+    totals.Bind(2, pointId);
     const bool found = totals.Row();
     if (!found) throw std::runtime_error("Не удалось получить итог дня.");
     summary.requests = totals.Integer(0);
@@ -110,14 +114,16 @@ DaySummary StorageSqlite::SummarizeDay(std::int64_t day)
     summary.revenue = totals.Integer(3);
     summary.purchases = totals.Integer(4);
     summary.rent = totals.Integer(5);
+    summary.expansion = totals.Integer(6);
     const auto beforeRent = SummaryArithmetic::Subtract(summary.revenue, summary.purchases);
-    summary.result = SummaryArithmetic::Subtract(beforeRent, summary.rent);
+    const auto afterRent = SummaryArithmetic::Subtract(beforeRent, summary.rent);
+    summary.result = SummaryArithmetic::Subtract(afterRent, summary.expansion);
     return summary;
 }
 
 void StorageSqlite::SaveDaySummary(const DaySummary& summary)
 {
-    SqliteStatement insert(*connection_, "INSERT INTO day_summaries VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+    SqliteStatement insert(*connection_, "INSERT INTO day_summaries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
     insert.Bind(1, summary.day);
     insert.Bind(2, summary.pointId);
     insert.Bind(3, summary.requests);
@@ -129,23 +135,26 @@ void StorageSqlite::SaveDaySummary(const DaySummary& summary)
     insert.Bind(9, summary.result);
     insert.Bind(10, summary.cash);
     insert.Bind(11, summary.wallet);
+    insert.Bind(12, summary.expansion);
     insert.Done();
     for (const auto& product : summary.products) {
-        SqliteStatement line(*connection_, "INSERT INTO day_summary_products VALUES(?,?,?,?,?,?)");
+        SqliteStatement line(*connection_, "INSERT INTO day_summary_products VALUES(?,?,?,?,?,?,?)");
         line.Bind(1, summary.day);
         line.Bind(2, product.id);
         line.Bind(3, product.name);
         line.Bind(4, product.purchasePrice);
         line.Bind(5, product.retailPrice);
         line.Bind(6, product.stock);
+        line.Bind(7, summary.pointId);
         line.Done();
     }
 }
 
 void StorageSqlite::LoadSummaryProducts(DaySummary& summary)
 {
-    SqliteStatement query(*connection_, "SELECT product_id,name,purchase_price,retail_price,stock FROM day_summary_products WHERE day=? ORDER BY CASE product_id WHEN 'bread' THEN 0 WHEN 'milk' THEN 1 ELSE 2 END");
+    SqliteStatement query(*connection_, "SELECT product_id,name,purchase_price,retail_price,stock FROM day_summary_products WHERE day=? AND point_id=? ORDER BY product_id");
     query.Bind(1, summary.day);
+    query.Bind(2, summary.pointId);
     while (query.Row()) {
         Product product;
         product.id = query.Text(0);
@@ -157,30 +166,56 @@ void StorageSqlite::LoadSummaryProducts(DaySummary& summary)
     }
 }
 
-std::optional<DaySummary> StorageSqlite::FindDaySummary(std::int64_t day)
+std::optional<DaySummary> StorageSqlite::FindDaySummary(std::int64_t day, std::int64_t pointId)
 {
-    SqliteStatement query(*connection_, "SELECT day,point_id,requests,purchases_count,unfulfilled,revenue,purchases,rent,result,cash,wallet FROM day_summaries WHERE day=?");
+    SqliteStatement query(*connection_, "SELECT day,point_id,requests,purchases_count,unfulfilled,revenue,purchases,rent,result,cash,wallet,expansion FROM day_summaries WHERE day=? AND (?2=0 OR point_id=?2) ORDER BY point_id");
     query.Bind(1, day);
-    const bool found = query.Row();
-    if (!found) return std::nullopt;
+    query.Bind(2, pointId);
     DaySummary summary;
-    summary.day = query.Integer(0);
-    summary.pointId = query.Integer(1);
-    summary.requests = query.Integer(2);
-    summary.purchasesCount = query.Integer(3);
-    summary.unfulfilled = query.Integer(4);
-    summary.revenue = query.Integer(5);
-    summary.purchases = query.Integer(6);
-    summary.rent = query.Integer(7);
-    summary.result = query.Integer(8);
-    summary.cash = query.Integer(9);
-    summary.wallet = query.Integer(10);
-    LoadSummaryProducts(summary);
+    summary.day = day;
+    summary.pointId = pointId;
+    bool found = false;
+    while (query.Row()) {
+        found = true;
+        const auto requests = query.Integer(2);
+        summary.requests = StateModel::Add(summary.requests, requests);
+        const auto purchasesCount = query.Integer(3);
+        summary.purchasesCount = StateModel::Add(summary.purchasesCount, purchasesCount);
+        const auto unfulfilled = query.Integer(4);
+        summary.unfulfilled = StateModel::Add(summary.unfulfilled, unfulfilled);
+        const auto revenue = query.Integer(5);
+        summary.revenue = StateModel::Add(summary.revenue, revenue);
+        const auto purchases = query.Integer(6);
+        summary.purchases = StateModel::Add(summary.purchases, purchases);
+        const auto rent = query.Integer(7);
+        summary.rent = StateModel::Add(summary.rent, rent);
+        const auto result = query.Integer(8);
+        summary.result = StateModel::Add(summary.result, result);
+        const auto cash = query.Integer(9);
+        summary.cash = StateModel::Add(summary.cash, cash);
+        summary.wallet = query.Integer(10);
+        const auto expansion = query.Integer(11);
+        summary.expansion = StateModel::Add(summary.expansion, expansion);
+        DaySummary point;
+        point.day = day;
+        point.pointId = query.Integer(1);
+        LoadSummaryProducts(point);
+        for (auto product : point.products) {
+            if (pointId == 0) {
+                const auto number = std::to_string(point.pointId);
+                product.id = number + "/" + product.id;
+                product.name = "Точка № " + number + " · " + product.name;
+            }
+            summary.products.push_back(product);
+        }
+    }
+    if (!found) return std::nullopt;
     auto sql = OperationReader::Select();
-    sql += " WHERE o.day=? AND o.source='automation' ORDER BY o.id";
+    sql += " WHERE o.day=? AND o.source='automation' AND (?2=0 OR o.point_id=?2) ORDER BY o.id";
     const auto* text = sql.c_str();
     SqliteStatement attempts(*connection_, text);
     attempts.Bind(1, day);
+    attempts.Bind(2, pointId);
     while (attempts.Row()) {
         const auto operation = OperationReader::Read(attempts);
         summary.automation.push_back(operation);
@@ -188,12 +223,13 @@ std::optional<DaySummary> StorageSqlite::FindDaySummary(std::int64_t day)
     return summary;
 }
 
-std::vector<Operation> StorageSqlite::LastAutomationAttempts()
+std::vector<Operation> StorageSqlite::LastAutomationAttempts(std::int64_t pointId)
 {
     auto sql = OperationReader::Select();
-    sql += " WHERE o.id IN (SELECT MAX(a.id) FROM operations a JOIN operation_lines b ON b.operation_id=a.id WHERE a.point_id=1 AND a.source='automation' GROUP BY b.product_id) ORDER BY o.id";
+    sql += " WHERE o.id IN (SELECT MAX(a.id) FROM operations a JOIN operation_lines b ON b.operation_id=a.id WHERE a.point_id=? AND a.source='automation' GROUP BY b.product_id) ORDER BY o.id";
     const auto* text = sql.c_str();
     SqliteStatement query(*connection_, text);
+    query.Bind(1, pointId);
     std::vector<Operation> operations;
     while (query.Row()) {
         const auto operation = OperationReader::Read(query);

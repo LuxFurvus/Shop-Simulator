@@ -8,6 +8,7 @@ export class SimulationUi {
   #state = null;
   #job = null;
   #views = new Map();
+  #pointViews = new Map();
   #blocked = true;
   #observing = true;
   #timer = null;
@@ -58,7 +59,7 @@ export class SimulationUi {
       const input = this.#make("input", "", "");
       input.type = "number";
       input.min = "0";
-      input.max = "100";
+      input.max = String(this.#state.capacity);
       input.step = "1";
       input.required = true;
       input.inputMode = "numeric";
@@ -86,7 +87,7 @@ export class SimulationUi {
       const validThreshold = Number.isInteger(threshold);
       const validTarget = Number.isInteger(target);
       if (!validThreshold || !validTarget || threshold < 0 || target < threshold || target > this.#state.capacity || (view.enabled.checked && threshold < 1)) {
-        view.draft.textContent = "Для включённого правила: 1 ≤ порог ≤ цель ≤ 100. Введите целые значения.";
+        view.draft.textContent = `Для включённого правила: 1 ≤ порог ≤ цель ≤ ${this.#state.capacity}. Введите целые значения.`;
         return;
       }
       this.#submit("/api/automation", { pointId: this.#state.pointId, productId: rule.productId, enabled: view.enabled.checked, threshold, target });
@@ -109,9 +110,11 @@ export class SimulationUi {
   }
 
   async #attempts() {
+    if (this.#state === null) return;
+    const point = this.#state.pointId;
     try {
       const snapshot = await this.#api.query("/api/automation", {});
-      if (!this.#observing) return;
+      if (!this.#observing || this.#state.pointId !== point) return;
       for (const attempt of snapshot.attempts) {
         const view = this.#views.get(attempt.productId);
         if (!view) continue;
@@ -125,7 +128,9 @@ export class SimulationUi {
         }
         if (view.attempt.textContent !== message) view.attempt.textContent = message;
       }
-      this.#text("automation-status", `Настройки сохранены. Снимок № ${snapshot.revision}. Порядок проверки: хлеб → молоко → вода.`);
+      const names = this.#state.products.map(product => product.name);
+      const order = names.join(" → ");
+      this.#text("automation-status", `Настройки точки № ${point} сохранены. Снимок № ${snapshot.revision}. Порядок: ${order}.`);
     } catch (error) {
       if (this.#observing) this.#text("automation-status", `Результаты автозакупок не обновлены: ${error.message}`);
     }
@@ -180,14 +185,16 @@ export class SimulationUi {
     this.#summaryDay = day;
     this.#text("day-summary-status", `Загружаем итог дня ${day}…`);
     try {
-      const summary = await this.#api.query(`/api/days/${day}`, {});
+      const scope = this.#element("summary-point");
+      const pointId = Number(scope.value);
+      const summary = await this.#api.query(`/api/days/${day}`, { pointId });
       if (!this.#observing || run !== this.#summaryRun) return;
       this.#text("day-summary-status", `День ${summary.day} завершён и сохранён. Финансы включают ручные действия этого дня.`);
       const container = this.#element("day-summary");
       container.replaceChildren();
       const requests = this.#make("p", "", `Покупатели: ${summary.requests} запросов · ${summary.purchasesCount} покупок · ${summary.unfulfilled} уходов без покупки.`);
       const values = this.#make("div", "report-values", "");
-      for (const [field, label] of [["revenue", "Выручка"], ["purchases", "Закупки"], ["rent", "Аренда"], ["result", "Денежный результат"], ["cash", "Касса"], ["wallet", "Личный кошелёк"]]) {
+      for (const [field, label] of [["revenue", "Выручка"], ["purchases", "Закупки"], ["rent", "Аренда"], ["expansion", "Развитие"], ["result", "Денежный результат"], ["cash", "Касса"], ["wallet", "Личный кошелёк"]]) {
         const line = this.#make("p", "", label);
         const amount = MoneyFormatter.Amount(summary[field]);
         const strong = this.#make("strong", "", amount);
@@ -204,7 +211,7 @@ export class SimulationUi {
         const value = accepted ? attempt.total : attempt.requestedTotal;
         const cost = MoneyFormatter.Amount(value);
         const result = accepted ? "поставка принята" : `отказ: ${attempt.reason}`;
-        const line = this.#make("p", accepted ? "success-text" : "danger-text", `Автозакупка: ${attempt.productName}, ${attempt.quantity} ед., ${cost} — ${result}.`);
+        const line = this.#make("p", accepted ? "success-text" : "danger-text", `Точка № ${attempt.pointId} · автозакупка: ${attempt.productName}, ${attempt.quantity} ед., ${cost} — ${result}.`);
         container.append(line);
       }
       if (summary.automation.length === 0) {
@@ -232,6 +239,17 @@ export class SimulationUi {
   }
 
   updateState(state) {
+    const changed = this.#state !== null && this.#state.pointId !== state.pointId;
+    if (changed) {
+      this.#pointViews.set(this.#state.pointId, this.#views);
+      const saved = this.#pointViews.get(state.pointId);
+      this.#views = saved || new Map();
+      const container = this.#element("automation-rules");
+      container.replaceChildren();
+      for (const view of this.#views.values()) container.append(view.form);
+      ++this.#summaryRun;
+      this.#summaryDay = 0;
+    }
     this.#state = state;
     for (const rule of state.rules) {
       let name = rule.productId;
@@ -239,6 +257,8 @@ export class SimulationUi {
         if (product.id === rule.productId) name = product.name;
       }
       const view = this.#ruleView(rule, name);
+      view.threshold.max = state.capacity;
+      view.target.max = state.capacity;
       if (!view.dirty) {
         view.enabled.checked = rule.enabled;
         view.threshold.value = rule.threshold;
@@ -246,6 +266,7 @@ export class SimulationUi {
         view.draft.textContent = rule.enabled ? "Сохранено · срабатывает при остатке строго ниже порога." : "Сохранено · правило выключено.";
       }
     }
+    if (changed) this.#attempts();
     const dayInput = this.#element("summary-day");
     const latestDay = state.day - 1;
     dayInput.max = latestDay > 0 ? latestDay : 1;
@@ -305,6 +326,10 @@ export class SimulationUi {
       if (!integer || day < 1 || this.#state === null || day >= this.#state.day) return;
       this.#latestSummary = false;
       this.#summary(day);
+    });
+    const scope = this.#element("summary-point");
+    scope.addEventListener("change", () => {
+      if (this.#summaryDay > 0) this.#summary(this.#summaryDay);
     });
     const latest = this.#element("summary-latest");
     latest.addEventListener("click", () => {

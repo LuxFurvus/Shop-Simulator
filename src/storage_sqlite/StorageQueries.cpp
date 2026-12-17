@@ -13,7 +13,7 @@ public:
 void TableSelection::Validate(const TableQuery& query)
 {
     const auto length = query.search.size();
-    if (query.page < 1 || query.page > 1000000000 || length > 800 || query.fromDay < 0 || query.toDay < 0 || query.pointId < 0 || query.type < -1 || query.type > 10 || (query.toDay != 0 && query.fromDay > query.toDay)) {
+    if (query.page < 1 || query.page > 1000000000 || length > 800 || query.fromDay < 0 || query.toDay < 0 || query.pointId < 0 || query.type < -1 || query.type > 17 || (query.toDay != 0 && query.fromDay > query.toDay)) {
         throw std::invalid_argument("Некорректные параметры страницы или диапазона дней.");
     }
     if (query.source != "" && query.source != "manual" && query.source != "system" && query.source != "automation" && query.source != "simulation") {
@@ -53,29 +53,33 @@ ProductPage StorageSqlite::Products(const TableQuery& query)
     if (query.sort.empty() || query.sort == "name") sort = "shop_fold(name)";
     else if (query.sort == "stock") sort = "stock";
     else if (query.sort == "purchasePrice") sort = "purchase_price";
-    else if (query.sort == "retailPrice") sort = "retail_price";
+    else if (query.sort == "retailPrice") sort = "s.retail_price";
     else throw std::invalid_argument("Неизвестная сортировка товаров.");
-    const std::string where = " WHERE (?1='' OR instr(shop_fold(name || ' ' || id),shop_fold(?1))>0) AND (?2='all' OR (?2='available' AND stock>0) OR (?2='empty' AND stock=0)) ";
+    const std::string where = " WHERE s.point_id=?4 AND (?1='' OR instr(shop_fold(name || ' ' || p.id),shop_fold(?1))>0) AND (?2='all' OR (?2='available' AND stock>0) OR (?2='empty' AND stock=0)) ";
     ProductPage page;
     const auto state = LoadState();
     page.revision = state.revision;
     {
-        const auto countSql = "SELECT count(*) FROM products" + where;
+        const auto countSql = "SELECT count(*) FROM point_products s JOIN products p ON p.id=s.product_id" + where;
         const auto* text = countSql.c_str();
         SqliteStatement count(*connection_, text);
         count.Bind(1, query.search);
         count.Bind(2, query.availability);
+        const auto point = query.pointId == 0 ? 1 : query.pointId;
+        count.Bind(4, point);
         const bool found = count.Row();
         page.total = found ? count.Integer(0) : 0;
     }
     page.pages = page.total / 50 + (page.total % 50 == 0 ? 0 : 1);
     page.page = page.pages == 0 ? 1 : (query.page > page.pages ? page.pages : query.page);
     const auto direction = query.descending ? " DESC" : " ASC";
-    const auto sql = "SELECT id,name,purchase_price,retail_price,stock FROM products" + where + "ORDER BY " + sort + direction + ",id ASC LIMIT 50 OFFSET ?3";
+    const auto sql = "SELECT p.id,p.name,p.purchase_price,s.retail_price,s.stock FROM point_products s JOIN products p ON p.id=s.product_id" + where + "ORDER BY " + sort + direction + ",p.id ASC LIMIT 50 OFFSET ?3";
     const auto* text = sql.c_str();
     SqliteStatement rows(*connection_, text);
     rows.Bind(1, query.search);
     rows.Bind(2, query.availability);
+    const auto point = query.pointId == 0 ? 1 : query.pointId;
+    rows.Bind(4, point);
     const auto offset = (page.page - 1) * 50;
     rows.Bind(3, offset);
     while (rows.Row()) {

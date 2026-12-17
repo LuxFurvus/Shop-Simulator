@@ -1,23 +1,19 @@
 #include <shop/Catalog.h>
 #include <limits>
+#include <shop/StateModel.h>
 
 namespace shop {
 GameState Catalog::InitialState()
 {
     GameState state;
-    state.cash = 1000000;
     state.revision = 1;
-    Product bread{"bread", "Хлеб", 2000, 3500, 0};
-    Product milk{"milk", "Молоко", 4000, 6500, 0};
-    Product water{"water", "Вода", 1500, 2500, 0};
-    state.products.push_back(bread);
-    state.products.push_back(milk);
-    state.products.push_back(water);
-    for (const auto& product : state.products) {
-        AutomationRule rule;
-        rule.productId = product.id;
-        state.rules.push_back(rule);
-    }
+    PointState point;
+    point.name = "Ларёк № 1";
+    state.points.push_back(point);
+    StateModel::Select(state, 1);
+    state.cash = 1000000;
+    Expand(state, 3);
+    StateModel::Store(state);
     return state;
 }
 
@@ -55,5 +51,37 @@ TradeDecision Catalog::ChangePrice(const GameState& state, const PriceChangeComm
         return decision;
     }
     return decision;
+}
+}
+
+namespace shop {
+std::vector<Product> Catalog::Products()
+{
+    return {
+        {"bread", "Хлеб", 2000, 3500, 0}, {"milk", "Молоко", 4000, 6500, 0},
+        {"water", "Вода", 1500, 2500, 0}, {"tea", "Чай", 10000, 15000, 0},
+        {"coffee", "Кофе", 18000, 27000, 0}, {"cookies", "Печенье", 5000, 8000, 0},
+        {"juice", "Сок", 4500, 7500, 0}, {"rice", "Рис", 6000, 9500, 0},
+        {"soap", "Мыло", 3500, 6000, 0}, {"noodles", "Лапша", 2500, 4500, 0}
+    };
+}
+
+void Catalog::Expand(GameState& state, std::int64_t count)
+{
+    const auto catalog = Products();
+    std::int64_t index = 0;
+    for (const auto& product : catalog) {
+        if (index++ >= count) break;
+        bool exists = false;
+        for (const auto& current : state.products) {
+            if (current.id == product.id) exists = true;
+        }
+        if (exists) continue;
+        state.products.push_back(product);
+        AutomationRule rule;
+        rule.pointId = state.pointId;
+        rule.productId = product.id;
+        state.rules.push_back(rule);
+    }
 }
 }

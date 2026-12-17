@@ -6,8 +6,8 @@
 #include <vector>
 
 namespace shop {
-enum class CommandType { Supply, Sale, Withdraw, Price, EndDay, Automation, Simulation };
-enum class OperationType { Opening, Supply, Sale, Unfulfilled, Withdrawal, PriceChange, RentAccrued, DebtPayment, DayClosed, AutoSupplyRejected, AutomationRuleChanged };
+enum class CommandType { Supply, Sale, Withdraw, Price, EndDay, Automation, Simulation, Upgrade, OpenPoint, Transfer };
+enum class OperationType { Opening, Supply, Sale, Unfulfilled, Withdrawal, PriceChange, RentAccrued, DebtPayment, DayClosed, AutoSupplyRejected, AutomationRuleChanged, PointUpgraded, ExpansionExpense, PointOpened, TransferOut, TransferIn, NetworkStageChanged, NetworkDayClosed };
 
 struct AutomationRule {
     std::int64_t pointId = 1;
@@ -40,13 +40,47 @@ struct Product {
     std::int64_t stock = 0;
 };
 
+enum class DevelopmentStage { Kiosk, Store, Network };
+
+struct DevelopmentCondition {
+    std::string code;
+    std::int64_t current = 0;
+    std::int64_t required = 0;
+    bool fulfilled = false;
+    std::string message;
+};
+
+struct PointState {
+    std::int64_t id = 1;
+    std::string name;
+    std::int64_t openedDay = 1;
+    std::int64_t cash = 0;
+    std::int64_t capacity = 100;
+    std::int64_t rent = 5000;
+    std::int64_t revenue = 0;
+    std::vector<Product> products;
+    std::vector<AutomationRule> rules;
+};
+
 struct DevelopmentPreview {
     std::string title;
     std::string description;
     std::vector<std::string> requirements;
+    std::vector<DevelopmentCondition> conditions;
+    bool available = false;
+    std::int64_t cost = 0;
+    std::int64_t transfer = 0;
+    std::string action;
 };
 
+// Shared game data and an explicitly selected point projection for business facades.
+// Only points owns point balances; the projection is committed through StateModel.
 struct GameState {
+    DevelopmentStage stage = DevelopmentStage::Kiosk;
+    std::vector<PointState> points;
+    std::string pointName;
+    std::int64_t openedDay = 1;
+    std::int64_t rent = 5000;
     std::int64_t pointId = 1;
     std::int64_t cash = 0;
     std::int64_t wallet = 0;
@@ -61,17 +95,27 @@ struct GameState {
 };
 
 struct TradeCommand {
+    std::int64_t pointId = 1;
     std::string id;
     CommandType type = CommandType::Supply;
     std::string productId;
     std::int64_t quantity = 0;
 };
 
-struct WithdrawalCommand { std::string id; std::int64_t amount = 0; };
-struct PriceChangeCommand { std::string id; std::string productId; std::int64_t retailPrice = 0; };
+struct WithdrawalCommand { std::int64_t pointId = 1; std::string id; std::int64_t amount = 0; };
+struct PriceChangeCommand { std::int64_t pointId = 1; std::string id; std::string productId; std::int64_t retailPrice = 0; };
 struct EndDayCommand { std::string id; std::int64_t expectedDay = 0; };
 
+struct DevelopmentCommand {
+    std::string id;
+    CommandType type = CommandType::Upgrade;
+    std::int64_t pointId = 0;
+    std::int64_t targetPointId = 0;
+    std::int64_t amount = 0;
+};
+
 struct Command {
+    std::int64_t targetPointId = 0;
     std::string id;
     CommandType type = CommandType::Supply;
     std::string productId;
@@ -83,7 +127,15 @@ struct Command {
 };
 
 struct Operation {
-    int modelVersion = 4;
+    std::int64_t relatedPointId = 0;
+    std::string transferId;
+    std::int64_t capacityBefore = 0;
+    std::int64_t capacityAfter = 0;
+    std::int64_t rentBefore = 0;
+    std::int64_t rentAfter = 0;
+    DevelopmentStage stageBefore = DevelopmentStage::Kiosk;
+    DevelopmentStage stageAfter = DevelopmentStage::Kiosk;
+    int modelVersion = 5;
     std::int64_t id = 0;
     std::int64_t day = 1;
     std::int64_t pointId = 1;
@@ -119,7 +171,16 @@ struct Operation {
     AutomationRule ruleAfter;
 };
 
+struct NetworkDecision {
+    bool accepted = false;
+    std::string code;
+    std::string message;
+    GameState state;
+    std::vector<Operation> operations;
+};
+
 struct DaySummary {
+    std::int64_t expansion = 0;
     std::int64_t day = 1;
     std::int64_t pointId = 1;
     std::int64_t requests = 0;
@@ -224,6 +285,7 @@ struct OperationPage {
 };
 
 struct Discrepancy {
+    std::int64_t pointId = 0;
     std::string indicator;
     std::string message;
     bool hasValues = true;
@@ -234,6 +296,12 @@ struct Discrepancy {
 };
 
 struct ReplayState {
+    std::vector<Operation> pendingTransfers;
+    std::vector<std::int64_t> closedPoints;
+    std::string dayCommandId;
+    std::int64_t openingSource = 0;
+    std::string openingCommandId;
+    std::int64_t openingStep = 0;
     // Compatibility cursor, never a balance in current GameState.
     std::int64_t legacyDebt = 0;
     int modelVersion = 2;
@@ -248,6 +316,9 @@ struct ReplayState {
 };
 
 struct FinancialReport {
+    std::int64_t pointId = 0;
+    std::int64_t incomingTransfers = 0;
+    std::int64_t outgoingTransfers = 0;
     std::int64_t revision = 0;
     std::int64_t fromDay = 1;
     std::int64_t toDay = 1;

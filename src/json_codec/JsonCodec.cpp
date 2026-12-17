@@ -3,6 +3,7 @@
 #include <charconv>
 #include <limits>
 #include <stdexcept>
+#include <shop/StateModel.h>
 
 namespace shop {
 class JsonInput {
@@ -111,6 +112,13 @@ std::string JsonBuilder::OperationName(OperationType type)
     case OperationType::DayClosed: return "day_closed";
     case OperationType::AutoSupplyRejected: return "auto_supply_rejected";
     case OperationType::AutomationRuleChanged: return "automation_rule_changed";
+    case OperationType::PointUpgraded: return "point_upgraded";
+    case OperationType::ExpansionExpense: return "expansion_expense";
+    case OperationType::PointOpened: return "point_opened";
+    case OperationType::TransferOut: return "transfer_out";
+    case OperationType::TransferIn: return "transfer_in";
+    case OperationType::NetworkStageChanged: return "network_stage_changed";
+    case OperationType::NetworkDayClosed: return "network_day_closed";
     }
     throw std::runtime_error("Некорректный тип операции в сохранении.");
 }
@@ -118,7 +126,7 @@ std::string JsonBuilder::OperationName(OperationType type)
 int JsonCodec::OperationTypeIndex(const std::string& name)
 {
     if (name.empty()) return -1;
-    for (int index = 0; index <= 10; ++index) {
+    for (int index = 0; index <= 17; ++index) {
         const auto type = static_cast<OperationType>(index);
         const auto current = JsonBuilder::OperationName(type);
         if (name == current) return index;
@@ -141,6 +149,26 @@ nlohmann::json JsonBuilder::State(const GameState& state)
 {
     nlohmann::json result;
     result["pointId"] = state.pointId;
+    result["pointName"] = state.pointName;
+    result["rent"] = std::to_string(state.rent);
+    const auto stageNumber = static_cast<int>(state.stage);
+    result["stage"] = stageNumber;
+    auto points = nlohmann::json::array();
+    for (const auto& point : state.points) {
+        nlohmann::json item;
+        item["id"] = point.id;
+        item["name"] = point.name;
+        item["openedDay"] = point.openedDay;
+        item["cash"] = std::to_string(point.cash);
+        item["revenue"] = std::to_string(point.revenue);
+        item["capacity"] = point.capacity;
+        item["rent"] = std::to_string(point.rent);
+        points.push_back(item);
+    }
+    result["points"] = points;
+    const auto network = StateModel::Scope(state, 0);
+    result["networkCash"] = std::to_string(network.cash);
+    result["networkRevenue"] = std::to_string(network.revenue);
     result["cash"] = std::to_string(state.cash);
     result["wallet"] = std::to_string(state.wallet);
     result["revenue"] = std::to_string(state.revenue);
@@ -157,6 +185,8 @@ nlohmann::json JsonBuilder::State(const GameState& state)
     }
     result["used"] = used;
     result["products"] = products;
+    const auto productCount = state.products.size();
+    result["requestsPerDay"] = productCount * 10;
     auto rules = nlohmann::json::array();
     for (const auto& rule : state.rules) {
         const auto item = RuleValue(rule);
@@ -169,6 +199,21 @@ nlohmann::json JsonBuilder::State(const GameState& state)
         item["title"] = stage.title;
         item["description"] = stage.description;
         item["requirements"] = stage.requirements;
+        item["available"] = stage.available;
+        item["cost"] = std::to_string(stage.cost);
+        item["transfer"] = std::to_string(stage.transfer);
+        item["action"] = stage.action;
+        auto conditions = nlohmann::json::array();
+        for (const auto& condition : stage.conditions) {
+            nlohmann::json value;
+            value["code"] = condition.code;
+            value["current"] = std::to_string(condition.current);
+            value["required"] = std::to_string(condition.required);
+            value["fulfilled"] = condition.fulfilled;
+            value["message"] = condition.message;
+            conditions.push_back(value);
+        }
+        item["conditions"] = conditions;
         development.push_back(item);
     }
     result["development"] = development;
@@ -178,6 +223,14 @@ nlohmann::json JsonBuilder::State(const GameState& state)
 nlohmann::json JsonBuilder::OperationValue(const Operation& operation)
 {
     nlohmann::json item;
+    item["relatedPointId"] = operation.relatedPointId;
+    item["transferId"] = operation.transferId;
+    item["capacityBefore"] = operation.capacityBefore;
+    item["capacityAfter"] = operation.capacityAfter;
+    item["rentBefore"] = std::to_string(operation.rentBefore);
+    item["rentAfter"] = std::to_string(operation.rentAfter);
+    item["stageBefore"] = static_cast<int>(operation.stageBefore);
+    item["stageAfter"] = static_cast<int>(operation.stageAfter);
     item["modelVersion"] = operation.modelVersion;
     item["id"] = std::to_string(operation.id);
     item["order"] = std::to_string(operation.id);
@@ -307,6 +360,7 @@ std::string JsonCodec::Summary(const DaySummary& summary)
     json["revenue"] = std::to_string(summary.revenue);
     json["purchases"] = std::to_string(summary.purchases);
     json["rent"] = std::to_string(summary.rent);
+    json["expansion"] = std::to_string(summary.expansion);
     json["result"] = std::to_string(summary.result);
     json["cash"] = std::to_string(summary.cash);
     json["wallet"] = std::to_string(summary.wallet);
@@ -332,9 +386,10 @@ nlohmann::json JsonBuilder::Operations(const std::vector<Operation>& operations)
 
 TradeCommand JsonCodec::DecodeCommand(const std::string& body, CommandType type)
 {
-    const auto json = JsonInput::Object(body, 3);
+    const auto json = JsonInput::Object(body, 4);
     TradeCommand command;
     command.id = JsonInput::String(json, "id");
+    command.pointId = JsonInput::Integer(json, "pointId");
     command.productId = JsonInput::String(json, "productId");
     command.quantity = JsonInput::Integer(json, "quantity");
     command.type = type;
@@ -344,9 +399,10 @@ TradeCommand JsonCodec::DecodeCommand(const std::string& body, CommandType type)
 
 WithdrawalCommand JsonCodec::DecodeWithdrawal(const std::string& body)
 {
-    const auto json = JsonInput::Object(body, 2);
+    const auto json = JsonInput::Object(body, 3);
     WithdrawalCommand command;
     command.id = JsonInput::String(json, "id");
+    command.pointId = JsonInput::Integer(json, "pointId");
     const auto amount = JsonInput::String(json, "amount");
     command.amount = Number(amount);
     return command;
@@ -354,9 +410,10 @@ WithdrawalCommand JsonCodec::DecodeWithdrawal(const std::string& body)
 
 PriceChangeCommand JsonCodec::DecodePrice(const std::string& body)
 {
-    const auto json = JsonInput::Object(body, 3);
+    const auto json = JsonInput::Object(body, 4);
     PriceChangeCommand command;
     command.id = JsonInput::String(json, "id");
+    command.pointId = JsonInput::Integer(json, "pointId");
     command.productId = JsonInput::String(json, "productId");
     const auto amount = JsonInput::String(json, "retailPrice");
     command.retailPrice = Number(amount);
@@ -453,6 +510,9 @@ std::string JsonCodec::Report(const FinancialReport& report)
 {
     nlohmann::json json;
     json["revision"] = std::to_string(report.revision);
+    json["pointId"] = report.pointId;
+    json["incomingTransfers"] = std::to_string(report.incomingTransfers);
+    json["outgoingTransfers"] = std::to_string(report.outgoingTransfers);
     json["fromDay"] = report.fromDay;
     json["toDay"] = report.toDay;
     json["incomplete"] = report.incomplete;
@@ -478,7 +538,7 @@ nlohmann::json JsonBuilder::Differences(const std::vector<Discrepancy>& differen
         item["message"] = difference.message;
         item["hasValues"] = difference.hasValues;
         item["productId"] = difference.productId;
-        item["pointId"] = 1;
+        item["pointId"] = difference.pointId;
         item["operationId"] = std::to_string(difference.operationId);
         item["expected"] = std::to_string(difference.expected);
         item["actual"] = std::to_string(difference.actual);
@@ -546,5 +606,23 @@ std::string JsonCodec::JournalDetails(const JournalEntry& entry)
 {
     const auto json = JsonBuilder::JournalValue(entry);
     return json.dump();
+}
+}
+
+namespace shop {
+DevelopmentCommand JsonCodec::DecodeDevelopment(const std::string& body, CommandType type)
+{
+    const std::size_t count = type == CommandType::Transfer ? 4 : 2;
+    const auto json = JsonInput::Object(body, count);
+    DevelopmentCommand command;
+    command.type = type;
+    command.id = JsonInput::String(json, "id");
+    command.pointId = JsonInput::Integer(json, "pointId");
+    if (type == CommandType::Transfer) {
+        command.targetPointId = JsonInput::Integer(json, "targetPointId");
+        const auto amount = JsonInput::String(json, "amount");
+        command.amount = Number(amount);
+    }
+    return command;
 }
 }

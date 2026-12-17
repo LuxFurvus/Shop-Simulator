@@ -21,3 +21,21 @@
 .automation-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;padding:0 24px 12px}.automation-rule{padding:18px;border:1px solid var(--line);border-radius:9px;min-width:0}.automation-rule h3{margin:0 0 15px}.rule-toggle{display:flex;gap:9px;align-items:center;font-size:12px}.rule-toggle input{width:17px;height:17px;accent-color:var(--green)}.rule-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0}.rule-fields label{display:grid;gap:7px;font-size:12px;min-width:0}.rule-fields input{width:100%;min-width:0;padding:10px;border:1px solid var(--line);border-radius:6px;background:#fcfcf6;color:var(--ink);font:inherit}.rule-draft{min-height:36px}.rule-attempt{min-height:75px;overflow-wrap:anywhere}.simulation-progress{padding:0 24px 12px}.simulation-progress progress{width:100%;height:12px;accent-color:var(--green)}#simulation-status{font-variant-numeric:tabular-nums;min-height:24px}#simulation-error{min-height:24px;font-size:12px;overflow-wrap:anywhere}
 @media(max-width:850px){.automation-grid{grid-template-columns:1fr}.rule-attempt{min-height:0}.rule-draft{min-height:0}}
 @media(max-width:520px){.automation-grid{padding:0 17px 12px;gap:12px}.simulation-progress{padding:0 17px 12px}.rule-fields input{font-size:16px}.simulation-progress .button{white-space:normal}}
+
+.network-panel { padding: 1.25rem; margin-bottom: 1.25rem; border: 1px solid #d9d6c7; border-radius: 20px; background: #fffdf5; }
+.network-panel select { min-width: 12rem; }
+.network-overview { display: grid; gap: .35rem; }
+.network-overview p { margin: .25rem 0; }
+.scene[data-stage="1"], .scene[data-stage="2"] { height: 460px; }
+.scene[data-stage="1"] .storefront, .scene[data-stage="2"] .storefront { width: 88%; }
+.scene[data-stage="1"] .store-window, .scene[data-stage="2"] .store-window { min-height: 180px; }
+.scene[data-stage="1"] .shelf-products, .scene[data-stage="2"] .shelf-products { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: .3rem; }
+.scene[data-stage="1"] .shelf-products { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.shelf-products > div { min-width: 0; }
+.scene[data-stage="2"] .shelf-label { font-size: .65rem; }
+@media (max-width: 600px) {
+  .network-panel .section-heading { align-items: stretch; flex-direction: column; }
+  .network-panel select { width: 100%; min-width: 0; }
+  .scene[data-stage="1"], .scene[data-stage="2"] { height: 400px; }
+  .scene[data-stage="2"] .shelf-products svg { width: 24px; height: 32px; }
+}

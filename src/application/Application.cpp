@@ -6,6 +6,8 @@
 #include <shop/StateChanged.h>
 #include <shop/Automation.h>
 #include <shop/CommandRejected.h>
+#include <shop/StateModel.h>
+#include <shop/Development.h>
 #include "SimulationWorker.h"
 #include <stdexcept>
 
@@ -27,12 +29,13 @@ Application::Application(IStorage& storage) : storage_(storage)
 
 Application::~Application() { RequestStop(); }
 
-StateSnapshot Application::State()
+StateSnapshot Application::State(std::int64_t pointId)
 {
     auto reader = storage_.OpenReadSession();
     const StorageReadScope read(*reader);
     StateSnapshot snapshot;
     snapshot.state = reader->LoadState();
+    StateModel::Select(snapshot.state, pointId);
     snapshot.journalEntries = RecentJournal(*reader);
     snapshot.operations = reader->RecentOperations(20);
     AddEffects(snapshot.operations);
@@ -54,9 +57,10 @@ CommandResponse Application::ExecuteLocked(const Command& command)
     CommandResponse response;
     const auto previous = storage_.FindCommand(command.id);
     response.state = storage_.LoadState();
+    StateModel::Select(response.state, command.pointId);
     if (previous) {
         const auto& original = previous->command;
-        if (original.type != command.type || original.productId != command.productId || original.quantity != command.quantity || original.amount != command.amount || original.expectedDay != command.expectedDay || original.pointId != command.pointId || original.enabled != command.enabled) {
+        if (original.targetPointId != command.targetPointId || original.type != command.type || original.productId != command.productId || original.quantity != command.quantity || original.amount != command.amount || original.expectedDay != command.expectedDay || original.pointId != command.pointId || original.enabled != command.enabled) {
             response.result.code = "command_conflict";
             response.result.message = "Этот идентификатор уже использован для другого действия.";
         } else {
@@ -65,19 +69,40 @@ CommandResponse Application::ExecuteLocked(const Command& command)
     } else {
         const bool active = worker_->Active();
         if (active) throw CommandRejected("simulation_busy", 409, "Во время расчёта дней ручные изменения заблокированы.");
-        const auto decision = Evaluate(response.state, command);
-        response.result.accepted = decision.accepted;
-        response.result.code = decision.code;
-        response.result.message = decision.message;
-        if (decision.recordEvent) {
-            const auto operations = Ledger::FromAction(response.state, command, decision);
-            for (const auto& operation : operations) {
-                const auto id = storage_.Append(operation);
-                response.result.operationIds.push_back(id);
-                response.result.operationId = id;
+        if (command.type == CommandType::Upgrade || command.type == CommandType::OpenPoint || command.type == CommandType::Transfer) {
+            NetworkDecision decision;
+            if (command.type == CommandType::Transfer) decision = TradeRules::Transfer(response.state, command);
+            else decision = Development::Evaluate(response.state, command);
+            response.result.accepted = decision.accepted;
+            response.result.code = decision.code;
+            response.result.message = decision.message;
+            if (decision.accepted) {
+                storage_.SaveState(decision.state);
+                for (const auto& operation : decision.operations) {
+                    const auto id = storage_.Append(operation);
+                    response.result.operationIds.push_back(id);
+                    response.result.operationId = id;
+                }
+                response.state = decision.state;
             }
-            storage_.SaveState(decision.state);
-            response.state = decision.state;
+        } else {
+            auto decision = Evaluate(response.state, command);
+            response.result.accepted = decision.accepted;
+            response.result.code = decision.code;
+            response.result.message = decision.message;
+            if (decision.recordEvent) {
+                const auto operations = Ledger::FromAction(response.state, command, decision);
+                for (const auto& operation : operations) {
+                    const auto id = storage_.Append(operation);
+                    response.result.operationIds.push_back(id);
+                    response.result.operationId = id;
+                }
+                StateModel::Store(decision.state);
+                const auto totals = StateModel::Scope(decision.state, 0);
+                (void)totals;
+                storage_.SaveState(decision.state);
+                response.state = decision.state;
+            }
         }
         StoredCommand stored;
         stored.command = command;
@@ -93,27 +118,7 @@ CommandResponse Application::ExecuteLocked(const Command& command)
 
 void Application::AddDevelopmentPreview(GameState& state)
 {
-    state.development.clear();
-    const auto days = std::to_string(state.completedDays);
-    const auto revenueRubles = state.revenue / 100;
-    const auto revenue = std::to_string(revenueRubles);
-    DevelopmentPreview store;
-    store.title = "Магазин";
-    store.description = "6 товаров · 400 мест · аренда 150 ₽/день. Расширение появится в Шаге 4.";
-    store.requirements.push_back("Завершённые дни: " + days + " / 3");
-    store.requirements.push_back("Выручка: " + revenue + " / 5 000 ₽");
-    store.requirements.push_back("Без задолженности · стоимость перехода 2 000 ₽");
-    if (state.cash < 0) store.requirements.push_back("Расширение заблокировано: есть задолженность по аренде.");
-    DevelopmentPreview network;
-    network.title = "Торговая сеть";
-    network.description = "До 3 точек · 10 товаров · отдельные кассы и склады. Расширение появится в Шаге 4.";
-    network.requirements.push_back("Завершённые дни: " + days + " / 7");
-    network.requirements.push_back("Общая выручка: " + revenue + " / 15 000 ₽");
-    network.requirements.push_back("Без задолженности · новая точка 5 000 ₽ + перевод 1 000 ₽ из существующей кассы");
-    network.requirements.push_back("Для открытия нужно 6 000 ₽ в кассе источника; новые точки имеют параметры магазина");
-    if (state.cash < 0) network.requirements.push_back("Расширение заблокировано: есть задолженность по аренде.");
-    state.development.push_back(store);
-    state.development.push_back(network);
+    state.development = Development::Preview(state, state.pointId);
 }
 
 CommandResponse Application::ExecuteCommand(const Command& command)
@@ -165,6 +170,7 @@ TradeDecision Application::Evaluate(const GameState& state, const Command& comma
     if (command.type == CommandType::Supply || command.type == CommandType::Sale) {
         TradeCommand trade;
         trade.id = command.id;
+        trade.pointId = command.pointId;
         trade.type = command.type;
         trade.productId = command.productId;
         trade.quantity = command.quantity;
@@ -173,12 +179,14 @@ TradeDecision Application::Evaluate(const GameState& state, const Command& comma
     if (command.type == CommandType::Withdraw) {
         WithdrawalCommand withdrawal;
         withdrawal.id = command.id;
+        withdrawal.pointId = command.pointId;
         withdrawal.amount = command.amount;
         return TradeRules::Withdraw(state, withdrawal);
     }
     if (command.type == CommandType::Price) {
         PriceChangeCommand price;
         price.id = command.id;
+        price.pointId = command.pointId;
         price.productId = command.productId;
         price.retailPrice = command.amount;
         return Catalog::ChangePrice(state, price);
@@ -194,6 +202,7 @@ CommandResponse Application::Execute(const TradeCommand& command)
     Command normalized;
     normalized.id = command.id;
     normalized.type = command.type;
+    normalized.pointId = command.pointId;
     normalized.productId = command.productId;
     normalized.quantity = command.quantity;
     return ExecuteCommand(normalized);
@@ -204,6 +213,7 @@ CommandResponse Application::Execute(const WithdrawalCommand& command)
     Command normalized;
     normalized.id = command.id;
     normalized.type = CommandType::Withdraw;
+    normalized.pointId = command.pointId;
     normalized.amount = command.amount;
     return ExecuteCommand(normalized);
 }
@@ -213,6 +223,7 @@ CommandResponse Application::Execute(const PriceChangeCommand& command)
     Command normalized;
     normalized.id = command.id;
     normalized.type = CommandType::Price;
+    normalized.pointId = command.pointId;
     normalized.productId = command.productId;
     normalized.amount = command.retailPrice;
     return ExecuteCommand(normalized);
@@ -232,7 +243,8 @@ ProductPage Application::Products(const TableQuery& query)
 {
     auto reader = storage_.OpenReadSession();
     const StorageReadScope read(*reader);
-    const auto state = reader->LoadState();
+    auto state = reader->LoadState();
+    if (query.pointId != 0) StateModel::Select(state, query.pointId);
     CheckRevision(state, query.expectedRevision);
     return reader->Products(query);
 }
@@ -241,7 +253,8 @@ OperationPage Application::Operations(const TableQuery& query)
 {
     auto reader = storage_.OpenReadSession();
     const StorageReadScope read(*reader);
-    const auto state = reader->LoadState();
+    auto state = reader->LoadState();
+    if (query.pointId != 0) StateModel::Select(state, query.pointId);
     CheckRevision(state, query.expectedRevision);
     auto page = reader->Operations(query);
     AddEffects(page.items);
@@ -257,14 +270,20 @@ std::optional<Operation> Application::OperationDetails(std::int64_t id)
     return operation;
 }
 
-FinancialReport Application::Report(std::int64_t fromDay, std::int64_t toDay, const std::optional<std::int64_t>& expectedRevision)
+FinancialReport Application::Report(std::int64_t fromDay, std::int64_t toDay, std::int64_t pointId, const std::optional<std::int64_t>& expectedRevision)
 {
     auto reader = storage_.OpenReadSession();
     const StorageReadScope read(*reader);
     const auto current = reader->LoadState();
     CheckRevision(current, expectedRevision);
     const auto initial = Catalog::InitialState();
-    auto report = Reporting::Start(fromDay, toDay, current, initial);
+    if (pointId != 0) {
+        auto selected = current;
+        StateModel::Select(selected, pointId);
+    }
+    const auto beginning = StateModel::Scope(initial, pointId);
+    auto report = Reporting::Start(fromDay, toDay, current, beginning);
+    report.pointId = pointId;
     auto replay = Ledger::StartReplay(initial);
     std::int64_t cursor = 0;
     while (true) {
@@ -287,7 +306,7 @@ FinancialReport Application::Report(std::int64_t fromDay, std::int64_t toDay, co
     return report;
 }
 
-Reconciliation Application::Reconcile(const std::optional<std::int64_t>& expectedRevision)
+Reconciliation Application::Reconcile(std::int64_t pointId, const std::optional<std::int64_t>& expectedRevision)
 {
     auto reader = storage_.OpenReadSession();
     const StorageReadScope read(*reader);
@@ -309,7 +328,19 @@ Reconciliation Application::Reconcile(const std::optional<std::int64_t>& expecte
         }
         if (!replay.complete) break;
     }
-    return Reporting::Reconcile(replay, current, count);
+    auto result = Reporting::Reconcile(replay, current, count);
+    if (pointId != 0) {
+        auto selected = current;
+        StateModel::Select(selected, pointId);
+        std::vector<Discrepancy> filtered;
+        for (const auto& difference : result.discrepancies) {
+            if (difference.pointId == 0 || difference.pointId == pointId) filtered.push_back(difference);
+        }
+        result.discrepancies = filtered;
+        const bool empty = filtered.empty();
+        result.matched = result.complete && empty;
+    }
+    return result;
 }
 }
 
@@ -347,7 +378,8 @@ JournalPage Application::Journal(const TableQuery& query)
 {
     auto reader = storage_.OpenReadSession();
     const StorageReadScope read(*reader);
-    const auto state = reader->LoadState();
+    auto state = reader->LoadState();
+    if (query.pointId != 0) StateModel::Select(state, query.pointId);
     CheckRevision(state, query.expectedRevision);
     auto page = reader->Journal(query);
     for (auto& entry : page.items) AddJournalEffects(entry);
@@ -361,5 +393,18 @@ std::optional<JournalEntry> Application::JournalDetails(std::int64_t id)
     auto entry = reader->FindJournalEntry(id);
     if (entry) AddJournalEffects(*entry);
     return entry;
+}
+}
+
+namespace shop {
+CommandResponse Application::Execute(const DevelopmentCommand& command)
+{
+    Command normalized;
+    normalized.id = command.id;
+    normalized.type = command.type;
+    normalized.pointId = command.pointId;
+    normalized.targetPointId = command.targetPointId;
+    normalized.amount = command.amount;
+    return ExecuteCommand(normalized);
 }
 }

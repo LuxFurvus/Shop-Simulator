@@ -34,7 +34,7 @@ TradeDecision TradeRules::Evaluate(const GameState& state, const TradeCommand& c
     }
     if (selected == nullptr) {
         decision.code = "unknown_product";
-        decision.message = "Такого товара нет в ассортименте ларька.";
+        decision.message = "Такого товара нет в ассортименте точки.";
         return decision;
     }
     const bool supply = command.type == CommandType::Supply;
@@ -134,12 +134,12 @@ TradeDecision TradeRules::EndDay(const GameState& state, const EndDayCommand& co
     }
     const auto maximum = (std::numeric_limits<std::int64_t>::max)();
     const auto minimum = (std::numeric_limits<std::int64_t>::min)();
-    if (state.cash < minimum + 5000 || state.day == maximum || state.completedDays == maximum || state.revision == maximum) {
+    if (state.cash < minimum + state.rent || state.day == maximum || state.completedDays == maximum || state.revision == maximum) {
         decision.code = "overflow";
         decision.message = "Завершение дня превышает допустимые числовые пределы.";
         return decision;
     }
-    decision.state.cash -= 5000;
+    decision.state.cash -= state.rent;
     ++decision.state.day;
     ++decision.state.completedDays;
     ++decision.state.revision;
@@ -147,7 +147,8 @@ TradeDecision TradeRules::EndDay(const GameState& state, const EndDayCommand& co
     decision.recordEvent = true;
     decision.code = "ok";
     const auto cash = Money(decision.state.cash);
-    decision.message = "День завершён. Списана аренда 50,00 ₽; касса " + cash + ".";
+    const auto rent = Money(state.rent);
+    decision.message = "День завершён. Списана аренда " + rent + "; касса " + cash + ".";
     return decision;
 }
 }

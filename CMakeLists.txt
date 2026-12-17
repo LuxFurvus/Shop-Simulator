@@ -73,13 +73,17 @@ add_library(Catalog STATIC src/catalog/Catalog.cpp)
 target_include_directories(Catalog PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/catalog/include")
 target_link_libraries(Catalog PUBLIC Contracts)
 
-add_library(TradeRules STATIC src/trade_rules/TradeRules.cpp)
+add_library(TradeRules STATIC src/trade_rules/TradeRules.cpp src/trade_rules/TransferRules.cpp)
 target_include_directories(TradeRules PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/trade_rules/include")
 target_link_libraries(TradeRules PUBLIC Contracts)
 
+add_library(Development STATIC src/development/Development.cpp)
+target_include_directories(Development PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/development/include")
+target_link_libraries(Development PUBLIC Contracts PRIVATE Catalog TradeRules)
+
 add_library(Ledger STATIC src/ledger/Ledger.cpp src/ledger/JournalReplay.cpp)
 target_include_directories(Ledger PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ledger/include")
-target_link_libraries(Ledger PUBLIC Contracts)
+target_link_libraries(Ledger PUBLIC Contracts PRIVATE Catalog Development)
 
 add_library(Simulation STATIC src/simulation/Simulation.cpp)
 target_include_directories(Simulation PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/simulation/include")
@@ -95,7 +99,7 @@ add_library(Reporting STATIC src/reporting/Reporting.cpp)
 target_include_directories(Reporting PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/reporting/include")
 target_link_libraries(Reporting PUBLIC Contracts)
 target_include_directories(Application PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/application/include")
-target_link_libraries(Application PUBLIC Contracts PRIVATE Catalog TradeRules Ledger Reporting Simulation Automation Threads::Threads)
+target_link_libraries(Application PUBLIC Contracts PRIVATE Catalog TradeRules Ledger Reporting Simulation Automation Development Threads::Threads)
 
 add_library(StorageSqlite STATIC
     src/storage_sqlite/StorageSqlite.cpp
@@ -103,7 +107,7 @@ add_library(StorageSqlite STATIC
     src/storage_sqlite/OperationReader.cpp
     src/storage_sqlite/SqliteConnection.cpp
     src/storage_sqlite/Schema.cpp)
-target_sources(StorageSqlite PRIVATE src/storage_sqlite/SimulationSchema.cpp src/storage_sqlite/SimulationStorage.cpp)
+target_sources(StorageSqlite PRIVATE src/storage_sqlite/SimulationSchema.cpp src/storage_sqlite/SimulationStorage.cpp src/storage_sqlite/NetworkSchema.cpp src/storage_sqlite/NetworkStorage.cpp)
 target_include_directories(StorageSqlite PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/storage_sqlite/include")
 target_link_libraries(StorageSqlite PUBLIC Application PRIVATE SQLite::SQLite3)
 
@@ -120,6 +124,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/web/money.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/operation_view.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/simulation.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/web/network.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/index.html" SHOP_HTML)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/style.css" SHOP_CSS)
@@ -128,6 +133,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/accounting.js" SHOP_ACCOUNTING)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/money.js" SHOP_MONEY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/operation_view.js" SHOP_OPERATION_VIEW)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/simulation.js" SHOP_SIMULATION)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/network.js" SHOP_NETWORK)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/web/ui.js" SHOP_UI)
 configure_file(src/web_assets/WebAssets.cpp.in generated/WebAssets.cpp @ONLY)
 add_library(WebAssets STATIC "${CMAKE_CURRENT_BINARY_DIR}/generated/WebAssets.cpp")
@@ -148,7 +154,7 @@ target_link_libraries(ShopSimulator PRIVATE WindowsHost)
 # Retain the project's sole global main() while launching without a console window.
 target_link_options(ShopSimulator PRIVATE /ENTRY:mainCRTStartup)
 
-foreach(SHOP_TARGET IN ITEMS Catalog TradeRules Ledger Reporting Simulation Automation Application StorageSqlite JsonCodec WebAssets HttpServer WindowsHost ShopSimulator)
+foreach(SHOP_TARGET IN ITEMS Catalog TradeRules Development Ledger Reporting Simulation Automation Application StorageSqlite JsonCodec WebAssets HttpServer WindowsHost ShopSimulator)
     target_compile_options(${SHOP_TARGET} PRIVATE /utf-8 /W4 /permissive-)
 endforeach()
 

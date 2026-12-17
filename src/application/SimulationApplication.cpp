@@ -1,6 +1,7 @@
 #include <shop/Application.h>
 #include "SimulationWorker.h"
 #include <stdexcept>
+#include <shop/StateModel.h>
 
 namespace shop {
 CommandResponse Application::Execute(const AutomationCommand& command)
@@ -30,29 +31,34 @@ std::optional<SimulationJob> Application::SimulationStatus() { return worker_->C
 std::optional<SimulationJob> Application::SimulationStatus(const std::string& id) { return worker_->Find(id); }
 SimulationJob Application::StopSimulation(const std::string& id) { return worker_->Stop(id); }
 
-AutomationSnapshot Application::AutomationRules()
+AutomationSnapshot Application::AutomationRules(std::int64_t pointId)
 {
     auto reader = storage_.OpenReadSession();
     reader->BeginRead();
     try {
-        const auto state = reader->LoadState();
+        auto state = reader->LoadState();
+        StateModel::Select(state, pointId);
         AutomationSnapshot snapshot;
         snapshot.revision = state.revision;
         snapshot.rules = state.rules;
-        snapshot.attempts = reader->LastAutomationAttempts();
+        snapshot.attempts = reader->LastAutomationAttempts(pointId);
         AddEffects(snapshot.attempts);
         reader->Rollback();
         return snapshot;
     } catch (...) { reader->Rollback(); throw; }
 }
 
-std::optional<DaySummary> Application::Summary(std::int64_t day)
+std::optional<DaySummary> Application::Summary(std::int64_t day, std::int64_t pointId)
 {
     if (day < 1) throw std::invalid_argument("Номер дня должен быть положительным.");
     auto reader = storage_.OpenReadSession();
     reader->BeginRead();
     try {
-        auto summary = reader->FindDaySummary(day);
+        if (pointId != 0) {
+            auto state = reader->LoadState();
+            StateModel::Select(state, pointId);
+        }
+        auto summary = reader->FindDaySummary(day, pointId);
         if (summary) AddEffects(summary->automation);
         reader->Rollback();
         return summary;

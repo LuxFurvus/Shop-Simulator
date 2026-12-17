@@ -32,6 +32,7 @@ private:
     void Action(const httplib::Request& request, httplib::Response& response, CommandType type);
     void Query(const httplib::Request& request, httplib::Response& response, const std::string& kind);
     void SimulationRequest(const httplib::Request& request, httplib::Response& response);
+    static std::int64_t PointParameter(const httplib::Request& request, std::int64_t fallback);
     static TableQuery TableParameters(const httplib::Request& request, bool operations);
     static std::optional<std::int64_t> ExpectedRevision(const httplib::Request& request);
     void Asset(const httplib::Request& request, httplib::Response& response);
@@ -156,8 +157,9 @@ void HttpServerState::Configure()
     });
     server_.Get("/", [this](const httplib::Request& request, httplib::Response& response) { Asset(request, response); });
     server_.Get("/assets/.*", [this](const httplib::Request& request, httplib::Response& response) { Asset(request, response); });
-    server_.Get("/api/state", [this](const httplib::Request&, httplib::Response& response) {
-        const auto state = application_.State();
+    server_.Get("/api/state", [this](const httplib::Request& request, httplib::Response& response) {
+        const auto point = PointParameter(request, 1);
+        const auto state = application_.State(point);
         const auto body = JsonCodec::State(state);
         response.set_content(body, "application/json; charset=utf-8");
     });
@@ -172,14 +174,24 @@ void HttpServerState::Configure()
     server_.Post("/api/sale", [this](const httplib::Request& request, httplib::Response& response) { Trade(request, response, CommandType::Sale); });
     server_.Post("/api/withdraw", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Withdraw); });
     server_.Post("/api/price", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Price); });
+    server_.Get("/api/development", [this](const httplib::Request& request, httplib::Response& response) {
+        const auto point = PointParameter(request, 1);
+        const auto snapshot = application_.State(point);
+        const auto body = JsonCodec::State(snapshot);
+        response.set_content(body, "application/json; charset=utf-8");
+    });
+    server_.Post("/api/development/upgrade", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Upgrade); });
+    server_.Post("/api/development/open-point", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::OpenPoint); });
+    server_.Post("/api/transfer", [this](const httplib::Request& request, httplib::Response& response) { Action(request, response, CommandType::Transfer); });
     server_.Post("/api/end-day", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
     server_.Post("/api/simulation", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
     server_.Get("/api/simulation", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
     server_.Get(R"(/api/simulation/([a-zA-Z0-9-]{16,80}))", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
     server_.Post(R"(/api/simulation/([a-zA-Z0-9-]{16,80})/stop)", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
     server_.Get(R"(/api/days/([0-9]+))", [this](const httplib::Request& request, httplib::Response& response) { SimulationRequest(request, response); });
-    server_.Get("/api/automation", [this](const httplib::Request&, httplib::Response& response) {
-        const auto snapshot = application_.AutomationRules();
+    server_.Get("/api/automation", [this](const httplib::Request& request, httplib::Response& response) {
+        const auto point = PointParameter(request, 1);
+        const auto snapshot = application_.AutomationRules(point);
         const auto body = JsonCodec::Automation(snapshot);
         response.set_content(body, "application/json; charset=utf-8");
     });
@@ -328,8 +340,11 @@ void HttpServerState::Action(const httplib::Request& request, httplib::Response&
         } else if (type == CommandType::Price) {
             const auto command = JsonCodec::DecodePrice(request.body);
             result = application_.Execute(command);
-        } else {
+        } else if (type == CommandType::Automation) {
             const auto command = JsonCodec::DecodeAutomation(request.body);
+            result = application_.Execute(command);
+        } else {
+            const auto command = JsonCodec::DecodeDevelopment(request.body, type);
             result = application_.Execute(command);
         }
         const auto body = JsonCodec::Command(result);
@@ -359,7 +374,8 @@ void HttpServerState::SimulationRequest(const httplib::Request& request, httplib
         const auto dayPath = request.path.find("/api/days/");
         if (dayPath == 0) {
             const auto day = JsonCodec::Number(parameter);
-            const auto summary = application_.Summary(day);
+            const auto point = PointParameter(request, 0);
+            const auto summary = application_.Summary(day, point);
             if (!summary) { Error(response, 404, "not_found", "Сводка не найдена. Для дней предыдущих версий используйте финансовый отчёт."); return; }
             const auto body = JsonCodec::Summary(*summary);
             response.set_content(body, "application/json; charset=utf-8");
@@ -407,11 +423,13 @@ void HttpServerState::Query(const httplib::Request& request, httplib::Response& 
             const auto from = JsonCodec::Number(fromText);
             const auto to = JsonCodec::Number(toText);
             const auto expected = ExpectedRevision(request);
-            const auto result = application_.Report(from, to, expected);
+            const auto point = PointParameter(request, 0);
+            const auto result = application_.Report(from, to, point, expected);
             body = JsonCodec::Report(result);
         } else {
             const auto expected = ExpectedRevision(request);
-            const auto result = application_.Reconcile(expected);
+            const auto point = PointParameter(request, 0);
+            const auto result = application_.Reconcile(point, expected);
             body = JsonCodec::Reconcile(result);
         }
         response.set_content(body, "application/json; charset=utf-8");
@@ -434,5 +452,15 @@ std::optional<std::int64_t> HttpServerState::ExpectedRevision(const httplib::Req
     const auto revision = JsonCodec::Number(text);
     if (revision < 1) throw std::invalid_argument("Ожидаемая ревизия должна быть положительной.");
     return revision;
+}
+}
+
+namespace shop {
+std::int64_t HttpServerState::PointParameter(const httplib::Request& request, std::int64_t fallback)
+{
+    const auto value = request.get_param_value("pointId");
+    const bool empty = value.empty();
+    if (empty) return fallback;
+    return JsonCodec::Number(value);
 }
 }

@@ -8,6 +8,7 @@ private:
 public:
     static TradeDecision Evaluate(const GameState& state, const TradeCommand& command);
     static TradeDecision Withdraw(const GameState& state, const WithdrawalCommand& command);
+    static NetworkDecision Transfer(const GameState& state, const Command& command);
     static TradeDecision EndDay(const GameState& state, const EndDayCommand& command);
 };
 }

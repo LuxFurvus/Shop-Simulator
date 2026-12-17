@@ -4,6 +4,7 @@
 namespace shop {
 class JsonCodec {
 public:
+    static DevelopmentCommand DecodeDevelopment(const std::string& body, CommandType type);
     static TradeCommand DecodeCommand(const std::string& body, CommandType type);
     static WithdrawalCommand DecodeWithdrawal(const std::string& body);
     static PriceChangeCommand DecodePrice(const std::string& body);

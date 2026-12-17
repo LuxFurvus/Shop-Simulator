@@ -17,7 +17,7 @@ StorageSqlite::StorageSqlite(const std::filesystem::path& path, const GameState&
         const bool empty = recent.empty();
         if (empty || state.revision < 1) throw std::runtime_error("В сохранении отсутствует игровая история. Новая игра не создана.");
         Begin();
-        connection_->Execute("UPDATE shop SET cash=cash WHERE id=1");
+        connection_->Execute("UPDATE game SET revision=revision WHERE id=1");
         Commit();
     } catch (...) {
         if (connection_) { Rollback(); connection_.reset(); }
@@ -55,6 +55,7 @@ std::unique_ptr<IStorageReader> StorageSqlite::OpenReadSession()
 
 void StorageSqlite::Initialize(const GameState& initial, const Operation& opening, const RandomState& random)
 {
+    connection_->Execute("PRAGMA foreign_keys=OFF");
     Begin();
     try {
         Schema::Create(*connection_, random);
@@ -79,15 +80,17 @@ void StorageSqlite::Initialize(const GameState& initial, const Operation& openin
             insert.Bind(5, product.stock);
             insert.Done();
         }
-        Append(opening);
         for (const auto& rule : initial.rules) {
             SqliteStatement insert(*connection_, "INSERT INTO automation_rules VALUES(?,?,0,0,0)");
             insert.Bind(1, rule.pointId);
             insert.Bind(2, rule.productId);
             insert.Done();
         }
-        connection_->Execute("PRAGMA user_version=4");
+        Schema::CreateNetwork(*connection_);
+        Append(opening);
+        connection_->Execute("PRAGMA user_version=5");
         Commit();
+        connection_->Execute("PRAGMA foreign_keys=ON");
     } catch (...) { Rollback(); throw; }
 }
 
@@ -95,92 +98,6 @@ void StorageSqlite::Begin() { connection_->Execute("BEGIN IMMEDIATE"); }
 void StorageSqlite::BeginRead() { connection_->Execute("BEGIN"); }
 void StorageSqlite::Commit() { connection_->Execute("COMMIT"); }
 void StorageSqlite::Rollback() noexcept { connection_->Rollback(); }
-
-GameState StorageSqlite::LoadState()
-{
-    GameState state;
-    SqliteStatement query(*connection_, "SELECT id,cash,capacity,day,completed_days,revenue,revision,wallet FROM shop WHERE id=1");
-    const bool found = query.Row();
-    if (!found) throw std::runtime_error("Сохранение не содержит состояния ларька.");
-    state.pointId = query.Integer(0);
-    state.cash = query.Integer(1);
-    state.capacity = query.Integer(2);
-    state.day = query.Integer(3);
-    state.completedDays = query.Integer(4);
-    state.revenue = query.Integer(5);
-    state.revision = query.Integer(6);
-    state.wallet = query.Integer(7);
-    SqliteStatement products(*connection_, "SELECT id,name,purchase_price,retail_price,stock FROM products ORDER BY CASE id WHEN 'bread' THEN 0 WHEN 'milk' THEN 1 ELSE 2 END");
-    std::int64_t used = 0;
-    while (products.Row()) {
-        Product product;
-        product.id = products.Text(0);
-        product.name = products.Text(1);
-        product.purchasePrice = products.Integer(2);
-        product.retailPrice = products.Integer(3);
-        product.stock = products.Integer(4);
-        if (product.stock < 0 || product.stock > state.capacity || product.purchasePrice <= 0 || product.retailPrice < product.purchasePrice) {
-            throw std::runtime_error("В сохранении некорректные товары или цены.");
-        }
-        used += product.stock;
-        state.products.push_back(product);
-    }
-    const auto count = state.products.size();
-    if (count != 3 || used > state.capacity || state.capacity != 100 || state.revenue < 0 || state.wallet < 0 || state.day < 1 || state.completedDays != state.day - 1 || state.revision < 1) {
-        throw std::runtime_error("Игровые данные сохранения повреждены или несовместимы.");
-    }
-    if (state.products[0].id != "bread" || state.products[1].id != "milk" || state.products[2].id != "water") {
-        throw std::runtime_error("Ассортимент сохранения несовместим с этой версией.");
-    }
-    SqliteStatement rules(*connection_, "SELECT point_id,product_id,enabled,threshold,target FROM automation_rules ORDER BY CASE product_id WHEN 'bread' THEN 0 WHEN 'milk' THEN 1 ELSE 2 END");
-    while (rules.Row()) {
-        AutomationRule rule;
-        rule.pointId = rules.Integer(0);
-        rule.productId = rules.Text(1);
-        const auto enabled = rules.Integer(2);
-        rule.enabled = enabled != 0;
-        rule.threshold = rules.Integer(3);
-        rule.target = rules.Integer(4);
-        const auto index = state.rules.size();
-        if (index >= count || rule.pointId != state.pointId || rule.productId != state.products[index].id || rule.threshold < 0 || rule.target < rule.threshold || rule.target > state.capacity || (rule.enabled && rule.threshold == 0)) {
-            throw std::runtime_error("Правила автозакупки в сохранении повреждены.");
-        }
-        state.rules.push_back(rule);
-    }
-    const auto ruleCount = state.rules.size();
-    if (ruleCount != count) throw std::runtime_error("В сохранении отсутствуют правила товаров.");
-    return state;
-}
-
-void StorageSqlite::SaveState(const GameState& state)
-{
-    SqliteStatement update(*connection_, "UPDATE shop SET cash=?,capacity=?,day=?,completed_days=?,revenue=?,revision=?,wallet=? WHERE id=1");
-    update.Bind(1, state.cash);
-    update.Bind(2, state.capacity);
-    update.Bind(3, state.day);
-    update.Bind(4, state.completedDays);
-    update.Bind(5, state.revenue);
-    update.Bind(6, state.revision);
-    update.Bind(7, state.wallet);
-    update.Done();
-    for (const auto& product : state.products) {
-        SqliteStatement item(*connection_, "UPDATE products SET stock=?,retail_price=? WHERE id=?");
-        item.Bind(1, product.stock);
-        item.Bind(2, product.retailPrice);
-        item.Bind(3, product.id);
-        item.Done();
-    }
-    for (const auto& rule : state.rules) {
-        SqliteStatement item(*connection_, "UPDATE automation_rules SET enabled=?,threshold=?,target=? WHERE point_id=? AND product_id=?");
-        const std::int64_t enabled = rule.enabled ? 1 : 0;
-        item.Bind(1, enabled);
-        item.Bind(2, rule.threshold);
-        item.Bind(3, rule.target);
-        item.Bind(4, rule.pointId);
-        item.Bind(5, rule.productId);
-        item.Done();
-    }
-}
 
 std::int64_t StorageSqlite::Append(const Operation& operation)
 {
@@ -239,6 +156,21 @@ std::int64_t StorageSqlite::Append(const Operation& operation)
             line.Done();
         }
     }
+    if (operation.modelVersion >= 5) {
+        SqliteStatement effect(*connection_, "INSERT INTO network_effects VALUES(?,?,?,?,?,?,?,?,?)");
+        effect.Bind(1, id);
+        effect.Bind(2, operation.relatedPointId);
+        effect.Bind(3, operation.transferId);
+        effect.Bind(4, operation.capacityBefore);
+        effect.Bind(5, operation.capacityAfter);
+        effect.Bind(6, operation.rentBefore);
+        effect.Bind(7, operation.rentAfter);
+        const auto before = static_cast<std::int64_t>(operation.stageBefore);
+        const auto after = static_cast<std::int64_t>(operation.stageAfter);
+        effect.Bind(8, before);
+        effect.Bind(9, after);
+        effect.Done();
+    }
     return id;
 }
 
@@ -260,7 +192,7 @@ std::vector<Operation> StorageSqlite::RecentOperations(int limit)
 
 std::optional<StoredCommand> StorageSqlite::FindCommand(const std::string& id)
 {
-    SqliteStatement query(*connection_, "SELECT type,product_id,quantity,accepted,code,message,COALESCE(operation_id,0),amount,expected_day,point_id,enabled FROM commands WHERE id=?");
+    SqliteStatement query(*connection_, "SELECT type,product_id,quantity,accepted,code,message,COALESCE(operation_id,0),amount,expected_day,point_id,enabled,target_point_id FROM commands WHERE id=?");
     query.Bind(1, id);
     const bool found = query.Row();
     if (!found) return std::nullopt;
@@ -278,6 +210,7 @@ std::optional<StoredCommand> StorageSqlite::FindCommand(const std::string& id)
     stored.command.amount = query.Integer(7);
     stored.command.expectedDay = query.Integer(8);
     stored.command.pointId = query.Integer(9);
+    stored.command.targetPointId = query.Integer(11);
     const auto enabled = query.Integer(10);
     stored.command.enabled = enabled != 0;
     SqliteStatement operations(*connection_, "SELECT operation_id FROM command_operations WHERE command_id=? ORDER BY operation_id");
@@ -291,7 +224,7 @@ std::optional<StoredCommand> StorageSqlite::FindCommand(const std::string& id)
 
 void StorageSqlite::SaveCommand(const StoredCommand& stored)
 {
-    SqliteStatement insert(*connection_, "INSERT INTO commands VALUES(?,?,?,?,?,?,?,NULLIF(?,0),?,?,?,?)");
+    SqliteStatement insert(*connection_, "INSERT INTO commands VALUES(?,?,?,?,?,?,?,NULLIF(?,0),?,?,?,?,?)");
     insert.Bind(1, stored.command.id);
     const auto type = static_cast<std::int64_t>(stored.command.type);
     insert.Bind(2, type);
@@ -307,6 +240,7 @@ void StorageSqlite::SaveCommand(const StoredCommand& stored)
     insert.Bind(11, stored.command.pointId);
     const std::int64_t enabled = stored.command.enabled ? 1 : 0;
     insert.Bind(12, enabled);
+    insert.Bind(13, stored.command.targetPointId);
     insert.Done();
     for (const auto id : stored.result.operationIds) {
         SqliteStatement link(*connection_, "INSERT INTO command_operations VALUES(?,?)");

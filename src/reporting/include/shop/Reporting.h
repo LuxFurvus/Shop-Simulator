@@ -4,6 +4,7 @@
 namespace shop {
 class Reporting {
 private:
+    static Reconciliation ReconcilePoint(const ReplayState& replay, const GameState& current, std::int64_t operations);
     static std::int64_t Add(std::int64_t left, std::int64_t right);
     static void Compare(Reconciliation& result, const std::string& indicator, const std::string& productId, std::int64_t expected, std::int64_t actual);
 public:

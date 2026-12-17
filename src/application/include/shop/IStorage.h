@@ -17,7 +17,7 @@ public:
     virtual void SaveJob(const SimulationJob& job) = 0;
     virtual std::optional<SimulationJob> LatestJob() = 0;
     virtual void InterruptJobs() = 0;
-    virtual DaySummary SummarizeDay(std::int64_t day) = 0;
+    virtual DaySummary SummarizeDay(std::int64_t day, std::int64_t pointId) = 0;
     virtual void SaveDaySummary(const DaySummary& summary) = 0;
 };
 }

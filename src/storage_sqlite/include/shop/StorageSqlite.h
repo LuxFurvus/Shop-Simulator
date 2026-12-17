@@ -44,9 +44,9 @@ public:
     std::optional<SimulationJob> FindJob(const std::string& id) override;
     std::optional<SimulationJob> LatestJob() override;
     void InterruptJobs() override;
-    DaySummary SummarizeDay(std::int64_t day) override;
+    DaySummary SummarizeDay(std::int64_t day, std::int64_t pointId) override;
     void SaveDaySummary(const DaySummary& summary) override;
-    std::optional<DaySummary> FindDaySummary(std::int64_t day) override;
-    std::vector<Operation> LastAutomationAttempts() override;
+    std::optional<DaySummary> FindDaySummary(std::int64_t day, std::int64_t pointId) override;
+    std::vector<Operation> LastAutomationAttempts(std::int64_t pointId) override;
 };
 }

@@ -1,6 +1,9 @@
 #include "JournalReplay.h"
 #include <limits>
 #include <stdexcept>
+#include <shop/StateModel.h>
+#include <shop/Catalog.h>
+#include <shop/Development.h>
 
 namespace shop {
 void JournalReplay::Check(ReplayState& replay, const Operation& operation, const std::string& indicator, const std::string& message, std::int64_t expected, std::int64_t actual)
@@ -10,6 +13,7 @@ void JournalReplay::Check(ReplayState& replay, const Operation& operation, const
     difference.indicator = indicator;
     difference.message = message;
     difference.operationId = operation.id;
+    difference.pointId = operation.pointId;
     difference.productId = operation.productId;
     difference.expected = expected;
     difference.actual = actual;
@@ -24,6 +28,7 @@ void JournalReplay::Require(ReplayState& replay, const Operation& operation, boo
     difference.message = message;
     difference.hasValues = false;
     difference.operationId = operation.id;
+    difference.pointId = operation.pointId;
     difference.productId = operation.productId;
     difference.expected = 1;
     replay.discrepancies.push_back(difference);
@@ -128,10 +133,10 @@ void JournalReplay::Event(ReplayState& replay, const Operation& operation, Produ
         Require(replay, operation, operation.priceAfter != product->retailPrice, "price_unchanged", "Запись изменения цены должна действительно менять цену.");
         product->retailPrice = operation.priceAfter;
     } else if (operation.type == OperationType::RentAccrued) {
-        Check(replay, operation, "rent_amount", "Аренда ларька должна составлять 50 рублей за день.", 5000, operation.total);
+        Check(replay, operation, "rent_amount", "Аренда должна соответствовать параметрам точки.", state.rent, operation.total);
         Require(replay, operation, !replay.rentAccrued, "duplicate_rent", "Аренда уже начислена за этот день.");
-        if (operation.modelVersion == 2) replay.legacyDebt = Add(replay.legacyDebt, 5000);
-        else state.cash = Add(state.cash, -5000);
+        if (operation.modelVersion == 2) replay.legacyDebt = Add(replay.legacyDebt, state.rent);
+        else state.cash = Add(state.cash, -state.rent);
         replay.rentAccrued = true;
         replay.closingCommandId = operation.commandId;
     } else if (operation.type == OperationType::DebtPayment && operation.modelVersion == 2) {
@@ -146,8 +151,17 @@ void JournalReplay::Event(ReplayState& replay, const Operation& operation, Produ
         Require(replay, operation, replay.rentAccrued, "missing_rent", "День закрыт без начисления аренды.");
         const auto remaining = operation.modelVersion == 2 ? (state.cash < replay.legacyDebt ? state.cash : replay.legacyDebt) : 0;
         Check(replay, operation, "missing_payment", "При закрытии дня осталась доступная, но неоплаченная часть долга.", 0, remaining);
-        state.day = Add(state.day, 1);
-        state.completedDays = Add(state.completedDays, 1);
+        if (operation.modelVersion < 5) {
+            state.day = Add(state.day, 1);
+            state.completedDays = Add(state.completedDays, 1);
+        } else {
+            for (const auto point : replay.closedPoints) {
+                Require(replay, operation, point != operation.pointId, "duplicate_day", "Точка уже завершила этот день.");
+            }
+            replay.closedPoints.push_back(operation.pointId);
+            if (replay.dayCommandId.empty()) replay.dayCommandId = operation.commandId;
+            Require(replay, operation, replay.dayCommandId == operation.commandId, "day_command", "Точки должны завершаться одним общим расчётом.");
+        }
         replay.rentAccrued = false;
         replay.debtPaid = false;
         replay.closingCommandId.clear();
@@ -236,7 +250,7 @@ void JournalReplay::ApplyCurrent(ReplayState& replay, const Operation& operation
 namespace shop {
 void JournalReplay::Apply(ReplayState& replay, const Operation& operation)
 {
-    const bool validVersion = operation.modelVersion == 2 || operation.modelVersion == 3 || operation.modelVersion == 4;
+    const bool validVersion = operation.modelVersion == 2 || operation.modelVersion == 3 || operation.modelVersion == 4 || operation.modelVersion == 5;
     const bool forward = replay.modelVersion <= operation.modelVersion;
     const bool sameClosingModel = !replay.rentAccrued || replay.modelVersion == operation.modelVersion;
     if (!validVersion || !forward || !sameClosingModel) {
@@ -245,6 +259,22 @@ void JournalReplay::Apply(ReplayState& replay, const Operation& operation)
         return;
     }
     replay.modelVersion = operation.modelVersion;
+    if (operation.modelVersion == 5) {
+        const auto type = static_cast<int>(operation.type);
+        if (type >= 11) {
+            ApplyNetwork(replay, operation);
+            return;
+        }
+        const bool noTransfer = replay.pendingTransfers.empty();
+        Require(replay, operation, noTransfer && replay.openingStep == 0, "unfinished_action", "Предыдущее открытие или перевод не завершены.");
+        const bool closing = !replay.closedPoints.empty();
+        const bool closingType = operation.type == OperationType::RentAccrued || operation.type == OperationType::DayClosed;
+        Require(replay, operation, !closing || closingType, "closing_order", "После закрытия первой точки допускается только завершение остальных точек.");
+        StateModel::Select(replay.state, operation.pointId);
+        for (const auto point : replay.closedPoints) {
+            Require(replay, operation, point != operation.pointId, "closed_point", "После закрытия точки обнаружено действие в том же дне.");
+        }
+    }
     if (operation.modelVersion == 2) {
         // Legacy rules use the original available cash only inside this adapter.
         replay.state.cash = Add(replay.state.cash, replay.legacyDebt);
@@ -254,5 +284,136 @@ void JournalReplay::Apply(ReplayState& replay, const Operation& operation)
         replay.legacyDebt = 0;
         ApplyCurrent(replay, operation);
     }
+    StateModel::Store(replay.state);
+}
+}
+
+namespace shop {
+void JournalReplay::ApplyNetwork(ReplayState& replay, const Operation& operation)
+{
+    auto& state = replay.state;
+    const auto type = operation.type;
+    Require(replay, operation, operation.id > replay.lastId, "order", "Нарушен порядок операций.");
+    Check(replay, operation, "day", "Неверный общий день операции.", state.day, operation.day);
+    const bool command = !operation.commandId.empty();
+    Require(replay, operation, command, "missing_command", "Отсутствует идентификатор команды.");
+    const bool system = type == OperationType::NetworkDayClosed;
+    const bool closing = !replay.closedPoints.empty();
+    Require(replay, operation, !closing || system, "closing_order", "Расширение или перевод внутри закрытия дня недопустимы.");
+    const std::string source = system ? "system" : "manual";
+    Require(replay, operation, operation.source == source, "source", "Неверный источник события сети.");
+    Require(replay, operation, !replay.rentAccrued && !operation.hasProductLine && !operation.hasPriceChange && !operation.hasRuleChange, "network_shape", "Нарушена структура события сети.");
+    Require(replay, operation, replay.openingSeen, "missing_opening", "Отсутствует начальный капитал.");
+    const bool pending = !replay.pendingTransfers.empty();
+    Require(replay, operation, !pending || type == OperationType::TransferIn, "transfer_pair", "Перевод должен содержать последовательные списание и зачисление.");
+    if (replay.openingStep != 0) {
+        Require(replay, operation, operation.commandId == replay.openingCommandId, "opening_command", "Открытие точки должно проводиться одной командой.");
+        const bool expected = (replay.openingStep == 1 && type == OperationType::PointOpened) ||
+            (replay.openingStep == 2 && type == OperationType::TransferOut) ||
+            (replay.openingStep == 3 && type == OperationType::TransferIn) ||
+            (replay.openingStep == 4 && type == OperationType::NetworkStageChanged);
+        Require(replay, operation, expected, "opening_order", "Нарушен порядок событий открытия точки.");
+    }
+    if (type == OperationType::PointOpened) {
+        const auto& last = state.points.back();
+        const auto nextId = Add(last.id, 1);
+        Check(replay, operation, "point", "Неверный идентификатор новой точки.", nextId, operation.pointId);
+        Require(replay, operation, replay.openingStep == 1 && replay.openingSource == operation.relatedPointId && nextId <= 3, "point_opening", "Точка создана без оплаты открытия.");
+        PointState point;
+        point.id = operation.pointId;
+        const auto number = std::to_string(point.id);
+        point.name = "Магазин № " + number;
+        point.openedDay = state.day;
+        point.capacity = 400;
+        point.rent = 15000;
+        state.points.push_back(point);
+        StateModel::Select(state, point.id);
+        const std::int64_t count = state.stage == DevelopmentStage::Network ? 10 : 6;
+        Catalog::Expand(state, count);
+        StateModel::Store(state);
+        Check(replay, operation, "capacity_after", "Неверная вместимость новой точки.", 400, operation.capacityAfter);
+        Check(replay, operation, "rent_after", "Неверная аренда новой точки.", 15000, operation.rentAfter);
+        replay.openingStep = 2;
+    } else StateModel::Select(state, operation.pointId);
+    Check(replay, operation, "cash_before", "Неверная касса до события.", state.cash, operation.cashBefore);
+    Check(replay, operation, "wallet_before", "Неверный кошелёк до события.", state.wallet, operation.walletBefore);
+    Check(replay, operation, "debt_before", "Отдельный баланс долга не используется.", 0, operation.debtBefore);
+    Check(replay, operation, "debt_after", "Отдельный баланс долга не используется.", 0, operation.debtAfter);
+    if (type == OperationType::PointUpgraded || type == OperationType::ExpansionExpense) {
+        const auto previews = Development::Preview(state, operation.pointId);
+        const bool upgrade = type == OperationType::PointUpgraded;
+        const auto& preview = previews[upgrade ? 0 : 1];
+        Require(replay, operation, preview.available, "development_conditions", "Условия расширения не выполнены.");
+        Check(replay, operation, "total", "Неверная стоимость расширения.", preview.cost, operation.total);
+        state.cash = Add(state.cash, -preview.cost);
+        if (upgrade) {
+            Check(replay, operation, "capacity_before", "Неверная вместимость до улучшения.", state.capacity, operation.capacityBefore);
+            Check(replay, operation, "rent_before", "Неверная аренда до улучшения.", state.rent, operation.rentBefore);
+            Require(replay, operation, operation.stageBefore == state.stage && operation.stageAfter == DevelopmentStage::Store, "stage", "Неверный переход стадии.");
+            state.capacity = 400;
+            state.rent = 15000;
+            state.pointName = "Магазин № 1";
+            state.stage = DevelopmentStage::Store;
+            Catalog::Expand(state, 6);
+            Check(replay, operation, "capacity_after", "Неверная вместимость после улучшения.", state.capacity, operation.capacityAfter);
+            Check(replay, operation, "rent_after", "Неверная аренда после улучшения.", state.rent, operation.rentAfter);
+        } else {
+            replay.openingSource = operation.pointId;
+            replay.openingCommandId = operation.commandId;
+            replay.openingStep = 1;
+        }
+    } else if (type == OperationType::TransferOut) {
+        Require(replay, operation, operation.total > 0 && operation.total <= state.cash && operation.pointId != operation.relatedPointId, "transfer_amount", "Недопустимая сумма перевода.");
+        const bool identity = !operation.transferId.empty();
+        Require(replay, operation, identity && operation.transferId == operation.commandId, "transfer_id", "У перевода отсутствует общий идентификатор.");
+        auto target = state;
+        StateModel::Select(target, operation.relatedPointId);
+        if (replay.openingStep == 2) {
+            const auto& newest = state.points.back();
+            Require(replay, operation, operation.pointId == replay.openingSource && operation.relatedPointId == newest.id && operation.total == 100000, "opening_transfer", "Новая точка должна получить 1 000 ₽ из источника открытия.");
+            replay.openingStep = 3;
+        }
+        state.cash = Add(state.cash, -operation.total);
+        replay.pendingTransfers.push_back(operation);
+    } else if (type == OperationType::TransferIn) {
+        const bool found = !replay.pendingTransfers.empty();
+        Require(replay, operation, found, "transfer_pair", "Зачисление без списания.");
+        if (found) {
+            const auto& debit = replay.pendingTransfers.back();
+            const bool pair = debit.pointId == operation.relatedPointId && debit.relatedPointId == operation.pointId && debit.total == operation.total && debit.transferId == operation.transferId && debit.commandId == operation.commandId;
+            Require(replay, operation, pair, "transfer_pair", "Стороны перевода не совпадают.");
+            replay.pendingTransfers.pop_back();
+        }
+        state.cash = Add(state.cash, operation.total);
+        if (replay.openingStep == 3) replay.openingStep = state.stage == DevelopmentStage::Network ? 0 : 4;
+    } else if (type == OperationType::NetworkStageChanged) {
+        const auto count = state.points.size();
+        Require(replay, operation, replay.openingStep == 4 && state.stage == DevelopmentStage::Store && count == 2 && operation.stageBefore == state.stage && operation.stageAfter == DevelopmentStage::Network, "network_stage", "Неверный переход к сети.");
+        const auto points = state.points;
+        for (const auto& point : points) {
+            StateModel::Select(state, point.id);
+            Catalog::Expand(state, 10);
+            StateModel::Store(state);
+        }
+        state.stage = DevelopmentStage::Network;
+        StateModel::Select(state, operation.pointId);
+        replay.openingStep = 0;
+    } else if (type == OperationType::NetworkDayClosed) {
+        const auto count = state.points.size();
+        const auto closed = replay.closedPoints.size();
+        Require(replay, operation, count == closed && operation.commandId == replay.dayCommandId && operation.pointId == 1, "network_day", "Не все точки завершили общий день.");
+        state.day = Add(state.day, 1);
+        state.completedDays = Add(state.completedDays, 1);
+        replay.closedPoints.clear();
+        replay.dayCommandId.clear();
+    } else Require(replay, operation, type == OperationType::PointOpened, "operation_type", "Неизвестное событие сети.");
+    if (type != OperationType::PointUpgraded && type != OperationType::ExpansionExpense && type != OperationType::TransferOut && type != OperationType::TransferIn) {
+        Check(replay, operation, "total", "Событие не должно иметь финансовой суммы.", 0, operation.total);
+    }
+    Check(replay, operation, "cash_after", "Неверная касса после события.", state.cash, operation.cashAfter);
+    Check(replay, operation, "wallet_after", "Неверный кошелёк после события.", state.wallet, operation.walletAfter);
+    state.revision = Add(state.revision, 1);
+    StateModel::Store(state);
+    replay.lastId = operation.id;
 }
 }

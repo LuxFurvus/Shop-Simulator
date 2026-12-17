@@ -24,7 +24,8 @@ private:
 public:
     explicit Application(IStorage& storage);
     ~Application();
-    StateSnapshot State();
+    StateSnapshot State(std::int64_t pointId);
+    CommandResponse Execute(const DevelopmentCommand& command);
     std::vector<Operation> Operations();
     CommandResponse Execute(const TradeCommand& command);
     CommandResponse Execute(const WithdrawalCommand& command);
@@ -35,15 +36,15 @@ public:
     std::optional<SimulationJob> SimulationStatus();
     std::optional<SimulationJob> SimulationStatus(const std::string& id);
     SimulationJob StopSimulation(const std::string& id);
-    AutomationSnapshot AutomationRules();
-    std::optional<DaySummary> Summary(std::int64_t day);
+    AutomationSnapshot AutomationRules(std::int64_t pointId);
+    std::optional<DaySummary> Summary(std::int64_t day, std::int64_t pointId);
     JournalPage Journal(const TableQuery& query);
     std::optional<JournalEntry> JournalDetails(std::int64_t id);
     ProductPage Products(const TableQuery& query);
     OperationPage Operations(const TableQuery& query);
     std::optional<Operation> OperationDetails(std::int64_t id);
-    FinancialReport Report(std::int64_t fromDay, std::int64_t toDay, const std::optional<std::int64_t>& expectedRevision);
-    Reconciliation Reconcile(const std::optional<std::int64_t>& expectedRevision);
+    FinancialReport Report(std::int64_t fromDay, std::int64_t toDay, std::int64_t pointId, const std::optional<std::int64_t>& expectedRevision);
+    Reconciliation Reconcile(std::int64_t pointId, const std::optional<std::int64_t>& expectedRevision);
     void RequestStop();
 };
 }

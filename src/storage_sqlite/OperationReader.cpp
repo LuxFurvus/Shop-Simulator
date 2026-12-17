@@ -10,8 +10,10 @@ COALESCE(l.price,0),COALESCE(l.stock_before,0),COALESCE(l.stock_after,0),
 o.wallet_before,o.wallet_after,o.command_id,COALESCE(p.price_before,0),COALESCE(p.price_after,0),
 l.operation_id IS NOT NULL,p.operation_id IS NOT NULL,COALESCE(p.product_id,''),o.model_version,
 a.operation_id IS NOT NULL,COALESCE(a.enabled_before,0),COALESCE(a.threshold_before,0),COALESCE(a.target_before,0),
-COALESCE(a.enabled_after,0),COALESCE(a.threshold_after,0),COALESCE(a.target_after,0)
-FROM operations o LEFT JOIN operation_lines l ON l.operation_id=o.id LEFT JOIN price_changes p ON p.operation_id=o.id LEFT JOIN rule_changes a ON a.operation_id=o.id )sql";
+COALESCE(a.enabled_after,0),COALESCE(a.threshold_after,0),COALESCE(a.target_after,0),
+COALESCE(n.related_point_id,0),COALESCE(n.transfer_id,''),COALESCE(n.capacity_before,0),COALESCE(n.capacity_after,0),
+COALESCE(n.rent_before,0),COALESCE(n.rent_after,0),COALESCE(n.stage_before,0),COALESCE(n.stage_after,0)
+FROM operations o LEFT JOIN operation_lines l ON l.operation_id=o.id LEFT JOIN price_changes p ON p.operation_id=o.id LEFT JOIN rule_changes a ON a.operation_id=o.id LEFT JOIN network_effects n ON n.operation_id=o.id )sql";
 }
 
 Operation OperationReader::Read(SqliteStatement& query)
@@ -61,6 +63,16 @@ Operation OperationReader::Read(SqliteStatement& query)
     operation.ruleAfter.enabled = after != 0;
     operation.ruleAfter.threshold = query.Integer(31);
     operation.ruleAfter.target = query.Integer(32);
+    operation.relatedPointId = query.Integer(33);
+    operation.transferId = query.Text(34);
+    operation.capacityBefore = query.Integer(35);
+    operation.capacityAfter = query.Integer(36);
+    operation.rentBefore = query.Integer(37);
+    operation.rentAfter = query.Integer(38);
+    const auto stageBefore = query.Integer(39);
+    const auto stageAfter = query.Integer(40);
+    operation.stageBefore = static_cast<DevelopmentStage>(stageBefore);
+    operation.stageAfter = static_cast<DevelopmentStage>(stageAfter);
     return operation;
 }
 }
