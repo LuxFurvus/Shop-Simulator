@@ -30,13 +30,23 @@ TradeDecision Catalog::ChangePrice(const GameState& state, const PriceChangeComm
             decision.message = "Розничная цена не может быть ниже закупочной.";
             return decision;
         }
+        const auto maximum = (std::numeric_limits<std::int64_t>::max)();
+        const auto priceLimit = product.purchasePrice > maximum / 2 ? maximum : product.purchasePrice * 2;
+        if (command.retailPrice > priceLimit) {
+            const auto rubles = std::to_string(priceLimit / 100);
+            const auto kopecks = priceLimit % 100;
+            const auto fraction = std::to_string(kopecks);
+            const std::string padding = kopecks < 10 ? "0" : "";
+            decision.code = "price_above_limit";
+            decision.message = "Наценка не может превышать 100%. Максимальная розничная цена: " + rubles + "," + padding + fraction + " ₽.";
+            return decision;
+        }
         if (command.retailPrice == product.retailPrice) {
             decision.accepted = true;
             decision.code = "unchanged";
             decision.message = "Эта цена уже установлена.";
             return decision;
         }
-        const auto maximum = (std::numeric_limits<std::int64_t>::max)();
         if (state.revision == maximum) {
             decision.code = "overflow";
             decision.message = "Действие превышает допустимые числовые пределы.";

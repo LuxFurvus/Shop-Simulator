@@ -18,7 +18,10 @@ export class SimulationUi {
   #polling = false;
   #generation = 0;
   #signature = "";
-  #summaryDay = 0;
+  #summarySelectedDay = 0;
+  #summaryLoadedKey = "";
+  #summaryPendingKey = "";
+  #summaryRequests = new Map();
   #summaryRun = 0;
   #latestSummary = true;
   #stopping = false;
@@ -184,17 +187,29 @@ export class SimulationUi {
   }
 
   async #summary(day) {
+    if (!this.#observing) return;
+    const scope = this.#element("summary-point");
+    const pointId = Number(scope.value);
+    const key = `${day}:${pointId}`;
+    if (this.#summaryPendingKey === key) return;
     const run = ++this.#summaryRun;
-    this.#summaryDay = day;
-    this.#text("day-summary-status", `Загружаем итог дня ${day}…`);
+    this.#summarySelectedDay = day;
+    this.#summaryLoadedKey = "";
+    this.#summaryPendingKey = key;
+    const area = pointId === 0 ? "Вся сеть" : `Точка № ${pointId}`;
+    const container = this.#element("day-summary");
+    container.replaceChildren();
+    container.setAttribute("aria-busy", "true");
+    this.#text("day-summary-status", `${area} · загружаем итог дня ${day}…`);
+    let request;
     try {
-      const scope = this.#element("summary-point");
-      const pointId = Number(scope.value);
-      const summary = await this.#api.query(`/api/days/${day}`, { pointId });
+      request = this.#summaryRequests.get(key);
+      if (request === undefined) {
+        request = this.#api.query(`/api/days/${day}`, { pointId });
+        this.#summaryRequests.set(key, request);
+      }
+      const summary = await request;
       if (!this.#observing || run !== this.#summaryRun) return;
-      this.#text("day-summary-status", `День ${summary.day} завершён и сохранён. Финансы включают ручные действия этого дня.`);
-      const container = this.#element("day-summary");
-      container.replaceChildren();
       const requests = this.#make("p", "", `Покупатели: ${summary.requests} запросов · ${summary.purchasesCount} покупок · ${summary.unfulfilled} уходов без покупки.`);
       const values = this.#make("div", "report-values", "");
       for (const [field, label] of [["revenue", "Выручка"], ["purchases", "Закупки"], ["rent", "Аренда"], ["expansion", "Развитие"], ["result", "Денежный результат"], ["cash", "Касса"], ["wallet", "Личный кошелёк"]]) {
@@ -222,8 +237,20 @@ export class SimulationUi {
         container.append(line);
       }
       AdaptationUi.RenderDay(container, summary.adaptation, this.#showSales, this.#showOperation);
+      this.#text("day-summary-status", `${area} · день ${summary.day} завершён и сохранён. Финансы включают ручные действия этого дня.`);
+      this.#summaryLoadedKey = key;
     } catch (error) {
-      if (this.#observing && run === this.#summaryRun) this.#text("day-summary-status", error.message);
+      if (!this.#observing || run !== this.#summaryRun) return;
+      container.replaceChildren();
+      const message = error.code === "not_found" ? "Нет итога за этот день в выбранной области." : error.message;
+      this.#text("day-summary-status", `${area} · день ${day}: ${message} Нажмите «Показать итог», чтобы повторить запрос.`);
+    } finally {
+      const pending = this.#summaryRequests.get(key);
+      if (pending === request) this.#summaryRequests.delete(key);
+      if (this.#observing && run === this.#summaryRun) {
+        this.#summaryPendingKey = "";
+        container.setAttribute("aria-busy", "false");
+      }
     }
   }
 
@@ -252,7 +279,8 @@ export class SimulationUi {
       container.replaceChildren();
       for (const view of this.#views.values()) container.append(view.form);
       ++this.#summaryRun;
-      this.#summaryDay = 0;
+      this.#summaryLoadedKey = "";
+      this.#summaryPendingKey = "";
     }
     this.#state = state;
     for (const rule of state.rules) {
@@ -274,9 +302,14 @@ export class SimulationUi {
     const dayInput = this.#element("summary-day");
     const latestDay = state.day - 1;
     dayInput.max = latestDay > 0 ? latestDay : 1;
-    if (this.#latestSummary && latestDay > 0 && latestDay !== this.#summaryDay) {
-      dayInput.value = latestDay;
-      this.#summary(latestDay);
+    const summaryDay = this.#latestSummary ? latestDay : this.#summarySelectedDay;
+    const scope = this.#element("summary-point");
+    const pointId = Number(scope.value);
+    const key = `${summaryDay}:${pointId}`;
+    const needsSummary = this.#latestSummary || changed;
+    if (needsSummary && summaryDay > 0 && key !== this.#summaryLoadedKey && key !== this.#summaryPendingKey) {
+      dayInput.value = summaryDay;
+      this.#summary(summaryDay);
     }
     this.#controls();
   }
@@ -335,7 +368,7 @@ export class SimulationUi {
     });
     const scope = this.#element("summary-point");
     scope.addEventListener("change", () => {
-      if (this.#summaryDay > 0) this.#summary(this.#summaryDay);
+      if (this.#summarySelectedDay > 0) this.#summary(this.#summarySelectedDay);
     });
     const latest = this.#element("summary-latest");
     latest.addEventListener("click", () => {

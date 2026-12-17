@@ -53,6 +53,13 @@ export class AccountingUi {
     return `${whole},${padded}`;
   }
 
+  #maximumRetailPrice(purchasePrice) {
+    const purchase = BigInt(purchasePrice);
+    const doubled = purchase * 2n;
+    const maximum = 9223372036854775807n;
+    return doubled > maximum ? maximum : doubled;
+  }
+
   #values(formId) {
     const form = this.#element(formId);
     const data = new FormData(form);
@@ -189,6 +196,7 @@ export class AccountingUi {
     button.dataset.mutation = "";
     button.disabled = this.#blocked;
     form.append(input, button);
+    const limits = this.#make("p", "help", "");
     input.addEventListener("input", () => this.#drafts.set(product.id, input.value));
     input.addEventListener("blur", () => {
       if (!this.#drafts.has(product.id)) {
@@ -201,12 +209,21 @@ export class AccountingUi {
       if (this.#blocked || !this.#active) return;
       try {
         const retailPrice = AccountingUi.ParseAmount(input.value);
+        const amount = BigInt(retailPrice);
+        const minimum = BigInt(view.purchasePrice);
+        const maximum = this.#maximumRetailPrice(view.purchasePrice);
+        if (amount < minimum || amount > maximum) {
+          const from = MoneyFormatter.Amount(minimum);
+          const to = MoneyFormatter.Amount(maximum);
+          const message = `Розничная цена должна быть от ${from} до ${to}. Максимальная наценка — 100%.`;
+          throw new Error(message);
+        }
         this.#submit("/api/price", { productId: product.id, retailPrice });
       } catch (error) { this.#text("products-status", error.message); }
     });
-    editor.append(form);
+    editor.append(form, limits);
     row.append(nameCell, stock, purchase, retail, editor);
-    view = { row, name, stock, purchase, retail, input, button, currentRetail: product.retailPrice };
+    view = { row, name, stock, purchase, retail, input, button, limits, purchasePrice: product.purchasePrice, currentRetail: product.retailPrice };
     this.#productRows.set(product.id, view);
     return view;
   }
@@ -222,7 +239,15 @@ export class AccountingUi {
       const retail = MoneyFormatter.Amount(product.retailPrice);
       this.#setText(view.purchase, purchase);
       this.#setText(view.retail, retail);
+      view.purchasePrice = product.purchasePrice;
       view.currentRetail = product.retailPrice;
+      const maximum = this.#maximumRetailPrice(product.purchasePrice);
+      const maximumText = MoneyFormatter.Amount(maximum);
+      const currentPrice = BigInt(product.retailPrice);
+      const range = `Допустимая цена: ${purchase}–${maximumText}. Наценка до 100%.`;
+      const legacy = currentPrice > maximum ? " Прежняя цена сохранена; следующая устанавливаемая цена должна быть в указанном диапазоне." : "";
+      this.#setText(view.limits, range + legacy);
+      this.#attribute(view.input, "title", range + legacy);
       this.#attribute(view.input, "aria-label", `Новая цена: ${product.name}, ₽`);
       const draft = this.#drafts.get(product.id);
       if (draft !== undefined) {
@@ -368,7 +393,9 @@ export class AccountingUi {
         this.#detailValue(list, label, `${before} → ${after}; изменение ${movement}`);
       }
       if (operation.reason) this.#detailValue(list, "Причина", operation.reason);
-      if (operation.type === "day_closed") {
+      if (operation.type === "day_closed" && operation.modelVersion >= 5) {
+        this.#detailValue(list, "Завершение дня", `День ${operation.day} завершён для точки № ${operation.pointId}`);
+      } else if (operation.type === "day_closed" || operation.type === "network_day_closed") {
         this.#detailValue(list, "Переход дня", `${operation.day} → ${operation.nextDay}`);
       }
       container.append(list);
