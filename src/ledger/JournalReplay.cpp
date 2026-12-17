@@ -130,40 +130,25 @@ void JournalReplay::Event(ReplayState& replay, const Operation& operation, Produ
     } else if (operation.type == OperationType::PriceChange && product != nullptr) {
         Check(replay, operation, "price_before", "Старая розничная цена не соответствует журналу.", product->retailPrice, operation.priceBefore);
         Require(replay, operation, operation.priceAfter >= product->purchasePrice, "price_floor", "Новая цена ниже закупочной.");
+        const auto priceLimit = StateModel::MaximumRetailPrice(product->purchasePrice);
+        Require(replay, operation, operation.priceAfter <= priceLimit, "price_limit", "Наценка превышает 100%.");
         Require(replay, operation, operation.priceAfter != product->retailPrice, "price_unchanged", "Запись изменения цены должна действительно менять цену.");
         product->retailPrice = operation.priceAfter;
     } else if (operation.type == OperationType::RentAccrued) {
         Check(replay, operation, "rent_amount", "Аренда должна соответствовать параметрам точки.", state.rent, operation.total);
         Require(replay, operation, !replay.rentAccrued, "duplicate_rent", "Аренда уже начислена за этот день.");
-        if (operation.modelVersion == 2) replay.legacyDebt = Add(replay.legacyDebt, state.rent);
-        else state.cash = Add(state.cash, -state.rent);
+        state.cash = Add(state.cash, -state.rent);
         replay.rentAccrued = true;
         replay.closingCommandId = operation.commandId;
-    } else if (operation.type == OperationType::DebtPayment && operation.modelVersion == 2) {
-        const auto payment = state.cash < replay.legacyDebt ? state.cash : replay.legacyDebt;
-        Require(replay, operation, operation.total > 0, "payment_amount", "Оплата долга должна быть строго положительной.");
-        Check(replay, operation, "payment", "Оплата должна покрывать максимально доступную часть долга.", payment, operation.total);
-        Require(replay, operation, replay.rentAccrued && !replay.debtPaid, "payment_order", "Оплата должна следовать за начислением аренды и выполняться один раз.");
-        state.cash = Add(state.cash, -payment);
-        replay.legacyDebt = Add(replay.legacyDebt, -payment);
-        replay.debtPaid = true;
     } else if (operation.type == OperationType::DayClosed) {
         Require(replay, operation, replay.rentAccrued, "missing_rent", "День закрыт без начисления аренды.");
-        const auto remaining = operation.modelVersion == 2 ? (state.cash < replay.legacyDebt ? state.cash : replay.legacyDebt) : 0;
-        Check(replay, operation, "missing_payment", "При закрытии дня осталась доступная, но неоплаченная часть долга.", 0, remaining);
-        if (operation.modelVersion < 5) {
-            state.day = Add(state.day, 1);
-            state.completedDays = Add(state.completedDays, 1);
-        } else {
-            for (const auto point : replay.closedPoints) {
-                Require(replay, operation, point != operation.pointId, "duplicate_day", "Точка уже завершила этот день.");
-            }
-            replay.closedPoints.push_back(operation.pointId);
-            if (replay.dayCommandId.empty()) replay.dayCommandId = operation.commandId;
-            Require(replay, operation, replay.dayCommandId == operation.commandId, "day_command", "Точки должны завершаться одним общим расчётом.");
+        for (const auto point : replay.closedPoints) {
+            Require(replay, operation, point != operation.pointId, "duplicate_day", "Точка уже завершила этот день.");
         }
+        replay.closedPoints.push_back(operation.pointId);
+        if (replay.dayCommandId.empty()) replay.dayCommandId = operation.commandId;
+        Require(replay, operation, replay.dayCommandId == operation.commandId, "day_command", "Точки должны завершаться одним общим расчётом.");
         replay.rentAccrued = false;
-        replay.debtPaid = false;
         replay.closingCommandId.clear();
     }
 }
@@ -175,10 +160,8 @@ void JournalReplay::ApplyCurrent(ReplayState& replay, const Operation& operation
     Check(replay, operation, "point", "Операция относится к другой точке.", state.pointId, operation.pointId);
     Require(replay, operation, operation.id > replay.lastId, "order", "Нарушен порядок идентификаторов операций.");
     const auto type = static_cast<int>(operation.type);
-    const auto lastType = operation.modelVersion >= 4 ? 10 : 8;
+    const auto lastType = static_cast<int>(OperationType::AutomationRuleChanged);
     Require(replay, operation, type >= 0 && type <= lastType, "operation_type", "Неизвестный тип операции.");
-    const bool paymentAllowed = operation.modelVersion == 2 || operation.type != OperationType::DebtPayment;
-    Require(replay, operation, paymentAllowed, "payment_removed", "В новой денежной модели отдельная оплата долга недопустима.");
     const bool trade = operation.type == OperationType::Supply || operation.type == OperationType::Sale || operation.type == OperationType::Unfulfilled || operation.type == OperationType::AutoSupplyRejected;
     const bool price = operation.type == OperationType::PriceChange;
     const bool rule = operation.type == OperationType::AutomationRuleChanged;
@@ -188,25 +171,21 @@ void JournalReplay::ApplyCurrent(ReplayState& replay, const Operation& operation
     const bool manual = trade || price || operation.type == OperationType::Withdrawal || rule;
     const std::string source = manual ? "manual" : "system";
     bool validSource = operation.source == source;
-    if (operation.modelVersion >= 4) {
-        if (operation.type == OperationType::Supply) validSource = operation.source == "manual" || operation.source == "automation";
-        if (operation.type == OperationType::Sale || operation.type == OperationType::Unfulfilled) validSource = operation.source == "manual" || operation.source == "simulation";
-        if (operation.type == OperationType::AutoSupplyRejected) validSource = operation.source == "automation";
-    }
+    if (operation.type == OperationType::Supply) validSource = operation.source == "manual" || operation.source == "automation";
+    if (operation.type == OperationType::Sale || operation.type == OperationType::Unfulfilled) validSource = operation.source == "manual" || operation.source == "simulation";
+    if (operation.type == OperationType::AutoSupplyRejected) validSource = operation.source == "automation";
     Require(replay, operation, validSource, "source", "Источник действия не соответствует типу операции.");
-    if (type >= 4 || (operation.modelVersion >= 3 && operation.type != OperationType::Opening)) {
+    if (operation.type != OperationType::Opening) {
         const bool hasCommand = !operation.commandId.empty();
         Require(replay, operation, hasCommand, "missing_command", "У новой операции отсутствует идентификатор команды.");
     }
     if (operation.type != OperationType::Opening) Require(replay, operation, replay.openingSeen, "missing_opening", "В журнале отсутствует начальный капитал перед действиями.");
     if (replay.rentAccrued) {
-        const bool next = operation.type == OperationType::DebtPayment || operation.type == OperationType::DayClosed;
-        Require(replay, operation, next, "closing_order", "Нарушен порядок начисления, оплаты и закрытия дня.");
+        const bool next = operation.type == OperationType::DayClosed;
+        Require(replay, operation, next, "closing_order", "После начисления аренды должно следовать закрытие точки.");
         Require(replay, operation, operation.commandId == replay.closingCommandId, "closing_command", "Записи закрытия дня должны относиться к одной команде.");
     }
     Check(replay, operation, "cash_before", "Касса до операции не соответствует журналу.", state.cash, operation.cashBefore);
-    const auto debt = operation.modelVersion == 2 ? replay.legacyDebt : 0;
-    Check(replay, operation, "debt_before", "Исторический долг до операции не соответствует журналу.", debt, operation.debtBefore);
     Check(replay, operation, "wallet_before", "Кошелёк до операции не соответствует журналу.", state.wallet, operation.walletBefore);
     Product* product = nullptr;
     for (auto& candidate : state.products) {
@@ -230,10 +209,9 @@ void JournalReplay::ApplyCurrent(ReplayState& replay, const Operation& operation
     if (price || operation.type == OperationType::DayClosed) Check(replay, operation, "total", "Это событие не должно иметь финансовой суммы.", 0, operation.total);
     if (trade || price || rule || operation.type == OperationType::Withdrawal || operation.type == OperationType::DayClosed) state.revision = Add(state.revision, 1);
     Check(replay, operation, "cash_after", "Касса после операции не соответствует её содержимому.", state.cash, operation.cashAfter);
-    Check(replay, operation, "debt_after", "Исторический долг после операции не соответствует её содержимому.", operation.modelVersion == 2 ? replay.legacyDebt : 0, operation.debtAfter);
     Check(replay, operation, "wallet_after", "Кошелёк после операции не соответствует её содержимому.", state.wallet, operation.walletAfter);
-    const bool nonnegative = (operation.modelVersion >= 3 || state.cash >= 0) && replay.legacyDebt >= 0 && state.wallet >= 0;
-    Require(replay, operation, nonnegative, "nonnegative_balances", "Кошелёк или исторический баланс вышел за допустимые пределы.");
+    const bool nonnegative = state.wallet >= 0;
+    Require(replay, operation, nonnegative, "nonnegative_balances", "Личный кошелёк не может быть отрицательным.");
     if (!nonnegative) replay.complete = false;
     std::int64_t used = 0;
     for (const auto& item : state.products) {
@@ -250,40 +228,22 @@ void JournalReplay::ApplyCurrent(ReplayState& replay, const Operation& operation
 namespace shop {
 void JournalReplay::Apply(ReplayState& replay, const Operation& operation)
 {
-    const bool validVersion = operation.modelVersion == 2 || operation.modelVersion == 3 || operation.modelVersion == 4 || operation.modelVersion == 5;
-    const bool forward = replay.modelVersion <= operation.modelVersion;
-    const bool sameClosingModel = !replay.rentAccrued || replay.modelVersion == operation.modelVersion;
-    if (!validVersion || !forward || !sameClosingModel) {
-        Require(replay, operation, false, "model_version", "Нарушена последовательность версий денежной модели.");
-        replay.complete = false;
+    const auto type = static_cast<int>(operation.type);
+    const auto firstNetworkType = static_cast<int>(OperationType::PointUpgraded);
+    if (type >= firstNetworkType) {
+        ApplyNetwork(replay, operation);
         return;
     }
-    replay.modelVersion = operation.modelVersion;
-    if (operation.modelVersion == 5) {
-        const auto type = static_cast<int>(operation.type);
-        if (type >= 11) {
-            ApplyNetwork(replay, operation);
-            return;
-        }
-        const bool noTransfer = replay.pendingTransfers.empty();
-        Require(replay, operation, noTransfer && replay.openingStep == 0, "unfinished_action", "Предыдущее открытие или перевод не завершены.");
-        const bool closing = !replay.closedPoints.empty();
-        const bool closingType = operation.type == OperationType::RentAccrued || operation.type == OperationType::DayClosed;
-        Require(replay, operation, !closing || closingType, "closing_order", "После закрытия первой точки допускается только завершение остальных точек.");
-        StateModel::Select(replay.state, operation.pointId);
-        for (const auto point : replay.closedPoints) {
-            Require(replay, operation, point != operation.pointId, "closed_point", "После закрытия точки обнаружено действие в том же дне.");
-        }
+    const bool noTransfer = replay.pendingTransfers.empty();
+    Require(replay, operation, noTransfer && replay.openingStep == 0, "unfinished_action", "Предыдущее открытие или перевод не завершены.");
+    const bool closing = !replay.closedPoints.empty();
+    const bool closingType = operation.type == OperationType::RentAccrued || operation.type == OperationType::DayClosed;
+    Require(replay, operation, !closing || closingType, "closing_order", "После закрытия первой точки допускается только завершение остальных точек.");
+    StateModel::Select(replay.state, operation.pointId);
+    for (const auto point : replay.closedPoints) {
+        Require(replay, operation, point != operation.pointId, "closed_point", "После закрытия точки обнаружено действие в том же дне.");
     }
-    if (operation.modelVersion == 2) {
-        // Legacy rules use the original available cash only inside this adapter.
-        replay.state.cash = Add(replay.state.cash, replay.legacyDebt);
-        ApplyCurrent(replay, operation);
-        replay.state.cash = Add(replay.state.cash, -replay.legacyDebt);
-    } else {
-        replay.legacyDebt = 0;
-        ApplyCurrent(replay, operation);
-    }
+    ApplyCurrent(replay, operation);
     StateModel::Store(replay.state);
 }
 }
@@ -337,8 +297,6 @@ void JournalReplay::ApplyNetwork(ReplayState& replay, const Operation& operation
     } else StateModel::Select(state, operation.pointId);
     Check(replay, operation, "cash_before", "Неверная касса до события.", state.cash, operation.cashBefore);
     Check(replay, operation, "wallet_before", "Неверный кошелёк до события.", state.wallet, operation.walletBefore);
-    Check(replay, operation, "debt_before", "Отдельный баланс долга не используется.", 0, operation.debtBefore);
-    Check(replay, operation, "debt_after", "Отдельный баланс долга не используется.", 0, operation.debtAfter);
     if (type == OperationType::PointUpgraded || type == OperationType::ExpansionExpense) {
         const auto previews = Development::Preview(state, operation.pointId);
         const bool upgrade = type == OperationType::PointUpgraded;

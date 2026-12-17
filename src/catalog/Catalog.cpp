@@ -31,7 +31,7 @@ TradeDecision Catalog::ChangePrice(const GameState& state, const PriceChangeComm
             return decision;
         }
         const auto maximum = (std::numeric_limits<std::int64_t>::max)();
-        const auto priceLimit = product.purchasePrice > maximum / 2 ? maximum : product.purchasePrice * 2;
+        const auto priceLimit = StateModel::MaximumRetailPrice(product.purchasePrice);
         if (command.retailPrice > priceLimit) {
             const auto rubles = std::to_string(priceLimit / 100);
             const auto kopecks = priceLimit % 100;

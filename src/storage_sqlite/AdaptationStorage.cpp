@@ -97,16 +97,20 @@ AdaptationSnapshot StorageSqlite::LoadAdaptation(std::int64_t pointId)
 std::vector<DemandDay> StorageSqlite::DaySales(std::int64_t day, std::int64_t pointId)
 {
     SqliteStatement query(*connection_, R"sql(SELECT p.id,p.name,
- COALESCE(SUM(CASE WHEN o.type=2 AND o.source='manual' THEN l.quantity ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN o.type=2 AND o.source='simulation' THEN l.quantity ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN o.type IN (2,3) AND o.source='simulation' THEN 1 ELSE 0 END),0),
- COALESCE(MIN(CASE WHEN o.type=2 AND o.source='simulation' AND l.stock_after=0 THEN o.id END),0)
+ COALESCE(SUM(CASE WHEN o.type=?3 AND o.source='manual' THEN l.quantity ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN o.type=?3 AND o.source='simulation' THEN l.quantity ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN o.type IN (?3,?4) AND o.source='simulation' THEN 1 ELSE 0 END),0),
+ COALESCE(MIN(CASE WHEN o.type=?3 AND o.source='simulation' AND l.stock_after=0 THEN o.id END),0)
  FROM point_products s JOIN products p ON p.id=s.product_id
- LEFT JOIN operation_lines l ON l.product_id=p.id AND l.operation_id IN (SELECT id FROM operations WHERE day=? AND point_id=?2)
+ LEFT JOIN operation_lines l ON l.product_id=p.id AND l.operation_id IN (SELECT id FROM operations WHERE day=?1 AND point_id=?2)
  LEFT JOIN operations o ON o.id=l.operation_id
  WHERE s.point_id=?2 GROUP BY p.id,p.name,p.ordinal ORDER BY p.ordinal)sql");
     query.Bind(1, day);
     query.Bind(2, pointId);
+    const auto saleType = static_cast<std::int64_t>(OperationType::Sale);
+    const auto unfulfilledType = static_cast<std::int64_t>(OperationType::Unfulfilled);
+    query.Bind(3, saleType);
+    query.Bind(4, unfulfilledType);
     std::vector<DemandDay> results;
     while (query.Row()) {
         DemandDay result;

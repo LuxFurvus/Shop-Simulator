@@ -35,9 +35,7 @@ void SimulationWorker::Validate(const Command& command)
 
 bool SimulationWorker::Same(const Command& left, const Command& right)
 {
-    const bool legacyDay = left.type == CommandType::EndDay && right.type == CommandType::EndDay && left.quantity == 0 && right.quantity == 1;
-    const bool quantityMatches = left.quantity == right.quantity || legacyDay;
-    return left.type == right.type && quantityMatches && left.expectedDay == right.expectedDay && left.productId == right.productId && left.amount == right.amount && left.pointId == right.pointId && left.enabled == right.enabled;
+    return left.type == right.type && left.quantity == right.quantity && left.expectedDay == right.expectedDay && left.productId == right.productId && left.amount == right.amount && left.pointId == right.pointId && left.enabled == right.enabled && left.targetPointId == right.targetPointId;
 }
 
 SimulationJob SimulationWorker::Start(const Command& command)

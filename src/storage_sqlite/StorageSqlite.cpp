@@ -9,9 +9,15 @@ StorageSqlite::StorageSqlite(const std::filesystem::path& path, const GameState&
 {
     const bool existed = std::filesystem::exists(path);
     try {
+        if (existed) {
+            SqliteConnection validation(path, true);
+            Schema::Validate(validation);
+        }
         connection_ = std::make_unique<SqliteConnection>(path);
-        const bool created = Schema::Prepare(*connection_, existed, path, random);
-        if (created) Initialize(initial, opening, random);
+        connection_->Execute("PRAGMA foreign_keys=ON");
+        connection_->Execute("PRAGMA journal_mode=WAL");
+        connection_->Execute("PRAGMA synchronous=FULL");
+        if (!existed) Initialize(initial, opening, random);
         const auto state = LoadState();
         const auto recent = RecentOperations(1);
         const bool empty = recent.empty();
@@ -55,43 +61,28 @@ std::unique_ptr<IStorageReader> StorageSqlite::OpenReadSession()
 
 void StorageSqlite::Initialize(const GameState& initial, const Operation& opening, const RandomState& random)
 {
-    connection_->Execute("PRAGMA foreign_keys=OFF");
     Begin();
     try {
-        Schema::Create(*connection_, random);
+        Schema::Create(*connection_);
         {
-            SqliteStatement point(*connection_, "INSERT INTO shop VALUES(?,?,?,?,?,?,?,?)");
-            point.Bind(1, initial.pointId);
-            point.Bind(2, initial.cash);
-            point.Bind(3, initial.capacity);
-            point.Bind(4, initial.day);
-            point.Bind(5, initial.completedDays);
-            point.Bind(6, initial.revenue);
-            point.Bind(7, initial.revision);
-            point.Bind(8, initial.wallet);
-            point.Done();
+            SqliteStatement game(*connection_, "INSERT INTO game VALUES(1,?,?,?,?,?)");
+            game.Bind(1, initial.day);
+            game.Bind(2, initial.completedDays);
+            game.Bind(3, initial.wallet);
+            game.Bind(4, initial.revision);
+            const auto stage = static_cast<std::int64_t>(initial.stage);
+            game.Bind(5, stage);
+            game.Done();
         }
-        for (const auto& product : initial.products) {
-            SqliteStatement insert(*connection_, "INSERT INTO products VALUES(?,?,?,?,?)");
-            insert.Bind(1, product.id);
-            insert.Bind(2, product.name);
-            insert.Bind(3, product.purchasePrice);
-            insert.Bind(4, product.retailPrice);
-            insert.Bind(5, product.stock);
-            insert.Done();
+        SaveState(initial);
+        {
+            SqliteStatement generator(*connection_, "INSERT INTO random_state VALUES(1,?)");
+            generator.Bind(1, random.engine);
+            generator.Done();
         }
-        for (const auto& rule : initial.rules) {
-            SqliteStatement insert(*connection_, "INSERT INTO automation_rules VALUES(?,?,0,0,0)");
-            insert.Bind(1, rule.pointId);
-            insert.Bind(2, rule.productId);
-            insert.Done();
-        }
-        Schema::CreateNetwork(*connection_);
-        Schema::CreateAdaptation(*connection_);
         Append(opening);
-        connection_->Execute("PRAGMA user_version=6");
+        Schema::Validate(*connection_);
         Commit();
-        connection_->Execute("PRAGMA foreign_keys=ON");
     } catch (...) { Rollback(); throw; }
 }
 
@@ -102,7 +93,7 @@ void StorageSqlite::Rollback() noexcept { connection_->Rollback(); }
 
 std::int64_t StorageSqlite::Append(const Operation& operation)
 {
-    SqliteStatement insert(*connection_, "INSERT INTO operations(day,point_id,type,source,total,cash_before,cash_after,debt_before,debt_after,reason,wallet_before,wallet_after,command_id,model_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    SqliteStatement insert(*connection_, "INSERT INTO operations(day,point_id,type,source,total,cash_before,cash_after,reason,wallet_before,wallet_after,command_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
     insert.Bind(1, operation.day);
     insert.Bind(2, operation.pointId);
     const auto type = static_cast<std::int64_t>(operation.type);
@@ -111,13 +102,10 @@ std::int64_t StorageSqlite::Append(const Operation& operation)
     insert.Bind(5, operation.total);
     insert.Bind(6, operation.cashBefore);
     insert.Bind(7, operation.cashAfter);
-    insert.Bind(8, operation.debtBefore);
-    insert.Bind(9, operation.debtAfter);
-    insert.Bind(10, operation.reason);
-    insert.Bind(11, operation.walletBefore);
-    insert.Bind(12, operation.walletAfter);
-    insert.Bind(13, operation.commandId);
-    insert.Bind(14, operation.modelVersion);
+    insert.Bind(8, operation.reason);
+    insert.Bind(9, operation.walletBefore);
+    insert.Bind(10, operation.walletAfter);
+    insert.Bind(11, operation.commandId);
     insert.Done();
     auto* handle = connection_->Handle();
     const auto id = sqlite3_last_insert_rowid(handle);
@@ -157,7 +145,7 @@ std::int64_t StorageSqlite::Append(const Operation& operation)
             line.Done();
         }
     }
-    if (operation.modelVersion >= 5) {
+    {
         SqliteStatement effect(*connection_, "INSERT INTO network_effects VALUES(?,?,?,?,?,?,?,?,?)");
         effect.Bind(1, id);
         effect.Bind(2, operation.relatedPointId);

@@ -6,6 +6,13 @@
 namespace shop {
 class StateModel {
 public:
+    static std::int64_t MaximumRetailPrice(std::int64_t purchasePrice)
+    {
+        if (purchasePrice <= 0) throw std::invalid_argument("Закупочная цена должна быть положительной.");
+        const auto maximum = (std::numeric_limits<std::int64_t>::max)();
+        return purchasePrice > maximum / 2 ? maximum : purchasePrice * 2;
+    }
+
     static std::int64_t Add(std::int64_t left, std::int64_t right)
     {
         const auto maximum = (std::numeric_limits<std::int64_t>::max)();

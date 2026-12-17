@@ -28,7 +28,7 @@ export class AccountingUi {
   #pages = { products: 1, journal: 1 };
   #pageCounts = { products: 0, journal: 0 };
   #runs = { products: 0, journal: 0, report: 0, detail: 0, reconciliation: 0 };
-  #names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Начисление аренды", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня", auto_supply_rejected: "Автозакупка отклонена", automation_rule_changed: "Изменение автозакупки", point_upgraded: "Улучшение магазина", expansion_expense: "Расход на открытие", point_opened: "Создание точки", transfer_out: "Исходящий перевод", transfer_in: "Входящий перевод", network_stage_changed: "Переход к сети", network_day_closed: "Общий день завершён" };
+  #names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Начисление аренды", day_closed: "Аренда и завершение дня", auto_supply_rejected: "Автозакупка отклонена", automation_rule_changed: "Изменение автозакупки", point_upgraded: "Улучшение магазина", expansion_expense: "Расход на открытие", point_opened: "Создание точки", transfer_out: "Исходящий перевод", transfer_in: "Входящий перевод", network_stage_changed: "Переход к сети", network_day_closed: "Общий день завершён" };
 
   #element(id) { return document.getElementById(id); }
 
@@ -243,11 +243,9 @@ export class AccountingUi {
       view.currentRetail = product.retailPrice;
       const maximum = this.#maximumRetailPrice(product.purchasePrice);
       const maximumText = MoneyFormatter.Amount(maximum);
-      const currentPrice = BigInt(product.retailPrice);
       const range = `Допустимая цена: ${purchase}–${maximumText}. Наценка до 100%.`;
-      const legacy = currentPrice > maximum ? " Прежняя цена сохранена; следующая устанавливаемая цена должна быть в указанном диапазоне." : "";
-      this.#setText(view.limits, range + legacy);
-      this.#attribute(view.input, "title", range + legacy);
+      this.#setText(view.limits, range);
+      this.#attribute(view.input, "title", range);
       this.#attribute(view.input, "aria-label", `Новая цена: ${product.name}, ₽`);
       const draft = this.#drafts.get(product.id);
       if (draft !== undefined) {
@@ -358,7 +356,7 @@ export class AccountingUi {
       this.#detailValue(list, "Точка", `Точка № ${operation.pointId}`);
       const source = OperationView.Source(operation.source);
       this.#detailValue(list, "Источник", source);
-      this.#detailValue(list, "Команда", operation.commandId || "Запись Шага 1 / открытие игры");
+      this.#detailValue(list, "Команда", operation.type === "opening" ? "Открытие игры" : operation.commandId);
       this.#detailValue(list, "Товар", operation.productName || "Без товарных строк");
       if (operation.quantity > 0) {
         this.#detailValue(list, "Количество", operation.quantity);
@@ -393,9 +391,9 @@ export class AccountingUi {
         this.#detailValue(list, label, `${before} → ${after}; изменение ${movement}`);
       }
       if (operation.reason) this.#detailValue(list, "Причина", operation.reason);
-      if (operation.type === "day_closed" && operation.modelVersion >= 5) {
+      if (operation.type === "day_closed") {
         this.#detailValue(list, "Завершение дня", `День ${operation.day} завершён для точки № ${operation.pointId}`);
-      } else if (operation.type === "day_closed" || operation.type === "network_day_closed") {
+      } else if (operation.type === "network_day_closed") {
         this.#detailValue(list, "Переход дня", `${operation.day} → ${operation.nextDay}`);
       }
       container.append(list);
@@ -556,8 +554,8 @@ export class AccountingUi {
       const message = !result.complete ? `Восстановление остановлено. Итоговые остатки не проверены. Обработано операций: ${result.operations}.` : result.matched ? `Сверка успешна. Проверено операций: ${result.operations}.` : `Найдены расхождения. Проверено операций: ${result.operations}. Данные не изменены.`;
       const heading = this.#make("p", result.matched ? "success-text" : "danger-text", message);
       container.append(heading);
-      const labels = { rule_count: "Количество правил", rule_enabled: "Включение правила", rule_threshold: "Порог автозакупки", rule_target: "Цель автозакупки", cash: "Касса", wallet: "Кошелёк", debt: "Долг", stock: "Остаток", revenue: "Выручка", retail_price: "Розничная цена", purchase_price: "Закупочная цена", cash_before: "Касса до", cash_after: "Касса после", debt_before: "Долг до", debt_after: "Долг после", wallet_before: "Кошелёк до", wallet_after: "Кошелёк после", stock_before: "Остаток до", stock_after: "Остаток после", day: "Игровой день", completed_days: "Завершённые дни", historical_price: "Историческая цена", price_before: "Цена до изменения", payment: "Сумма оплаты", rent_amount: "Начисленная аренда", total: "Сумма операции", opening_capital: "Начальный капитал", revision: "Число изменений состояния", order: "Порядок операций", point: "Номер точки", missing_opening: "Наличие начального капитала", duplicate_opening: "Повтор начального капитала", opening: "Открытие игры", closing_order: "Порядок закрытия дня", closing_command: "Связь записей закрытия дня", product: "Наличие товара", trade_arithmetic: "Арифметика товарной операции", unfulfilled_stock: "Причина отказа покупателю", price_floor: "Цена не ниже закупочной", duplicate_rent: "Повтор начисления аренды", payment_order: "Порядок оплаты долга", missing_rent: "Начисление аренды при закрытии дня", missing_payment: "Неоплаченная доступная часть долга", nonnegative_balances: "Допустимые балансы", stock_bounds: "Допустимый остаток товара", capacity: "Вместимость склада", unfinished_day: "Незавершённая цепочка закрытия дня" };
-      const moneyFields = ["cash", "wallet", "debt", "revenue", "retail_price", "purchase_price", "cash_before", "cash_after", "debt_before", "debt_after", "wallet_before", "wallet_after", "historical_price", "price_before", "payment", "rent_amount", "total", "opening_capital", "missing_payment"];
+      const labels = { rule_count: "Количество правил", rule_enabled: "Включение правила", rule_threshold: "Порог автозакупки", rule_target: "Цель автозакупки", cash: "Касса", wallet: "Кошелёк", stock: "Остаток", revenue: "Выручка", retail_price: "Розничная цена", purchase_price: "Закупочная цена", cash_before: "Касса до", cash_after: "Касса после", wallet_before: "Кошелёк до", wallet_after: "Кошелёк после", stock_before: "Остаток до", stock_after: "Остаток после", day: "Игровой день", completed_days: "Завершённые дни", historical_price: "Историческая цена", price_before: "Цена до изменения", rent_amount: "Начисленная аренда", total: "Сумма операции", opening_capital: "Начальный капитал", revision: "Число изменений состояния", order: "Порядок операций", point: "Номер точки", missing_opening: "Наличие начального капитала", duplicate_opening: "Повтор начального капитала", opening: "Открытие игры", closing_order: "Порядок закрытия дня", closing_command: "Связь записей закрытия дня", product: "Наличие товара", trade_arithmetic: "Арифметика товарной операции", unfulfilled_stock: "Причина отказа покупателю", price_floor: "Цена не ниже закупочной", price_limit: "Наценка до 100%", duplicate_rent: "Повтор начисления аренды", missing_rent: "Начисление аренды при закрытии дня", nonnegative_balances: "Допустимые балансы", stock_bounds: "Допустимый остаток товара", capacity: "Вместимость склада", unfinished_day: "Незавершённая цепочка закрытия дня" };
+      const moneyFields = ["cash", "wallet", "revenue", "retail_price", "purchase_price", "cash_before", "cash_after", "wallet_before", "wallet_after", "historical_price", "price_before", "rent_amount", "total", "opening_capital"];
       for (const difference of result.discrepancies) {
         const monetary = moneyFields.includes(difference.indicator);
         const expected = monetary ? MoneyFormatter.Amount(difference.expected) : difference.expected;

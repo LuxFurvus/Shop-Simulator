@@ -7,7 +7,7 @@
 
 namespace shop {
 enum class CommandType { Supply, Sale, Withdraw, Price, EndDay, Automation, Simulation, Upgrade, OpenPoint, Transfer, Adaptation, ResetAdaptation };
-enum class OperationType { Opening, Supply, Sale, Unfulfilled, Withdrawal, PriceChange, RentAccrued, DebtPayment, DayClosed, AutoSupplyRejected, AutomationRuleChanged, PointUpgraded, ExpansionExpense, PointOpened, TransferOut, TransferIn, NetworkStageChanged, NetworkDayClosed };
+enum class OperationType { Opening, Supply, Sale, Unfulfilled, Withdrawal, PriceChange, RentAccrued, DayClosed, AutoSupplyRejected, AutomationRuleChanged, PointUpgraded, ExpansionExpense, PointOpened, TransferOut, TransferIn, NetworkStageChanged, NetworkDayClosed };
 
 struct AutomationRule {
     std::int64_t pointId = 1;
@@ -17,7 +17,7 @@ struct AutomationRule {
     std::int64_t target = 0;
 };
 
-struct RandomState { std::string algorithm; std::string engine; };
+struct RandomState { std::string engine; };
 struct CustomerBatch { std::vector<std::string> products; RandomState random; };
 struct AutomationCommand { std::string id; AutomationRule rule; };
 struct SimulationCommand { std::string id; std::int64_t expectedDay = 0; std::int64_t days = 0; };
@@ -192,7 +192,6 @@ struct Operation {
     std::int64_t rentAfter = 0;
     DevelopmentStage stageBefore = DevelopmentStage::Kiosk;
     DevelopmentStage stageAfter = DevelopmentStage::Kiosk;
-    int modelVersion = 5;
     std::int64_t id = 0;
     std::int64_t day = 1;
     std::int64_t pointId = 1;
@@ -208,15 +207,11 @@ struct Operation {
     std::int64_t cashAfter = 0;
     std::int64_t stockBefore = 0;
     std::int64_t stockAfter = 0;
-    // Original version-2 balances for immutable historical events only.
-    std::int64_t debtBefore = 0;
-    std::int64_t debtAfter = 0;
     std::int64_t walletBefore = 0;
     std::int64_t walletAfter = 0;
     std::int64_t priceBefore = 0;
     std::int64_t priceAfter = 0;
     std::int64_t cashDelta = 0;
-    std::int64_t debtDelta = 0;
     std::int64_t walletDelta = 0;
     std::int64_t nextDay = 0;
     bool hasProductLine = false;
@@ -360,14 +355,10 @@ struct ReplayState {
     std::int64_t openingSource = 0;
     std::string openingCommandId;
     std::int64_t openingStep = 0;
-    // Compatibility cursor, never a balance in current GameState.
-    std::int64_t legacyDebt = 0;
-    int modelVersion = 2;
     GameState state;
     bool complete = true;
     bool openingSeen = false;
     bool rentAccrued = false;
-    bool debtPaid = false;
     std::string closingCommandId;
     std::int64_t lastId = 0;
     std::vector<Discrepancy> discrepancies;

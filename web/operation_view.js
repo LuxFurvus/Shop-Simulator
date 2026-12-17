@@ -23,7 +23,7 @@ export class OperationView {
       return `Цена: ${before} → ${after}`;
     }
     if (operation.type === "network_day_closed") return `День ${operation.day} → ${operation.nextDay}`;
-    if (operation.type === "day_closed") return operation.modelVersion >= 5 ? `Точка № ${operation.pointId}: аренда и итог дня ${operation.day}` : `День ${operation.day} → ${operation.nextDay}`;
+    if (operation.type === "day_closed") return `Точка № ${operation.pointId}: аренда и итог дня ${operation.day}`;
     if (operation.type === "transfer_out" || operation.type === "transfer_in") return `Связанная точка № ${operation.relatedPointId} · перевод ${operation.transferId}`;
     if (operation.type === "point_upgraded") {
       const before = MoneyFormatter.Amount(operation.rentBefore);
@@ -40,7 +40,7 @@ export class OperationView {
   }
 
   static TotalLabel(type) {
-    const labels = { point_upgraded: "Расход на улучшение", expansion_expense: "Расход на открытие", transfer_out: "Переведено", transfer_in: "Получено", opening: "Начальный капитал", supply: "Стоимость поставки", sale: "Выручка", withdrawal: "Изъято", rent_accrued: "Начислено аренды", debt_payment: "Историческая оплата долга", day_closed: "Списана аренда", auto_supply_rejected: "Списано за заказ" };
+    const labels = { point_upgraded: "Расход на улучшение", expansion_expense: "Расход на открытие", transfer_out: "Переведено", transfer_in: "Получено", opening: "Начальный капитал", supply: "Стоимость поставки", sale: "Выручка", withdrawal: "Изъято", rent_accrued: "Начислено аренды", day_closed: "Списана аренда", auto_supply_rejected: "Списано за заказ" };
     return labels[type] || "";
   }
 }

@@ -111,7 +111,6 @@ std::string JsonBuilder::OperationName(OperationType type)
     case OperationType::Withdrawal: return "withdrawal";
     case OperationType::PriceChange: return "price_change";
     case OperationType::RentAccrued: return "rent_accrued";
-    case OperationType::DebtPayment: return "debt_payment";
     case OperationType::DayClosed: return "day_closed";
     case OperationType::AutoSupplyRejected: return "auto_supply_rejected";
     case OperationType::AutomationRuleChanged: return "automation_rule_changed";
@@ -129,7 +128,8 @@ std::string JsonBuilder::OperationName(OperationType type)
 int JsonCodec::OperationTypeIndex(const std::string& name)
 {
     if (name.empty()) return -1;
-    for (int index = 0; index <= 17; ++index) {
+    const auto lastType = static_cast<int>(OperationType::NetworkDayClosed);
+    for (int index = 0; index <= lastType; ++index) {
         const auto type = static_cast<OperationType>(index);
         const auto current = JsonBuilder::OperationName(type);
         if (name == current) return index;
@@ -234,7 +234,6 @@ nlohmann::json JsonBuilder::OperationValue(const Operation& operation)
     item["rentAfter"] = std::to_string(operation.rentAfter);
     item["stageBefore"] = static_cast<int>(operation.stageBefore);
     item["stageAfter"] = static_cast<int>(operation.stageAfter);
-    item["modelVersion"] = operation.modelVersion;
     item["id"] = std::to_string(operation.id);
     item["order"] = std::to_string(operation.id);
     item["day"] = operation.day;
@@ -248,15 +247,12 @@ nlohmann::json JsonBuilder::OperationValue(const Operation& operation)
     item["price"] = std::to_string(operation.price);
     item["total"] = std::to_string(operation.total);
     item["cashDelta"] = std::to_string(operation.cashDelta);
-    item["debtDelta"] = std::to_string(operation.debtDelta);
     item["walletDelta"] = std::to_string(operation.walletDelta);
     item["nextDay"] = operation.nextDay;
     item["cashBefore"] = std::to_string(operation.cashBefore);
     item["cashAfter"] = std::to_string(operation.cashAfter);
     item["stockBefore"] = operation.stockBefore;
     item["stockAfter"] = operation.stockAfter;
-    item["debtBefore"] = std::to_string(operation.debtBefore);
-    item["debtAfter"] = std::to_string(operation.debtAfter);
     item["walletBefore"] = std::to_string(operation.walletBefore);
     item["walletAfter"] = std::to_string(operation.walletAfter);
     item["priceBefore"] = std::to_string(operation.priceBefore);
@@ -657,9 +653,6 @@ namespace shop {
 nlohmann::json JsonBuilder::JournalValue(const JournalEntry& entry)
 {
     auto item = OperationValue(entry.operation);
-    item.erase("debtBefore");
-    item.erase("debtAfter");
-    item.erase("debtDelta");
     auto ids = nlohmann::json::array();
     for (const auto id : entry.operationIds) {
         const auto text = std::to_string(id);

@@ -15,7 +15,7 @@ SqliteConnection::SqliteConnection(const std::filesystem::path& path, bool readO
     if (result != SQLITE_OK) {
         sqlite3_close(handle_);
         handle_ = nullptr;
-        throw std::runtime_error("Не удалось открыть сохранение для записи. Проверьте права папки и файла ShopSimulator.db.");
+        throw std::runtime_error("Не удалось открыть ShopSimulator.db. Проверьте права папки и файла сохранения.");
     }
     const auto readOnlyDatabase = sqlite3_db_readonly(handle_, "main");
     if (!readOnly && readOnlyDatabase != 0) {
@@ -200,26 +200,4 @@ void SqliteConnection::FoldSql(sqlite3_context* context, int count, sqlite3_valu
     }
 }
 
-void SqliteConnection::Backup(const std::filesystem::path& path)
-{
-    const auto utf8 = path.u8string();
-    const auto* name = reinterpret_cast<const char*>(utf8.c_str());
-    sqlite3* destination = nullptr;
-    const auto opened = sqlite3_open_v2(name, &destination, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
-    if (opened != SQLITE_OK) {
-        sqlite3_close(destination);
-        throw std::runtime_error("Не удалось создать резервную копию перед миграцией. Исходная база не изменена.");
-    }
-    auto* backup = sqlite3_backup_init(destination, "main", handle_, "main");
-    int step = SQLITE_ERROR;
-    int finished = SQLITE_ERROR;
-    if (backup != nullptr) {
-        step = sqlite3_backup_step(backup, -1);
-        finished = sqlite3_backup_finish(backup);
-    }
-    const auto closed = sqlite3_close(destination);
-    if (step != SQLITE_DONE || finished != SQLITE_OK || closed != SQLITE_OK) {
-        throw std::runtime_error("Резервное копирование не завершено. Миграция не начата; исходная база не изменена.");
-    }
-}
 }

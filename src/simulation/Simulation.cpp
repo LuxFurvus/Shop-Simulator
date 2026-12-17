@@ -22,9 +22,6 @@ public:
 
 CustomerRandom::CustomerRandom(const RandomState& state)
 {
-    if (state.algorithm != "mt19937_64-fisher-yates-v1" && state.algorithm != "mt19937_64-demand-v2") {
-        throw std::runtime_error("Версия генератора покупателей не поддерживается.");
-    }
     std::istringstream input(state.engine);
     const auto locale = std::locale::classic();
     input.imbue(locale);
@@ -75,7 +72,6 @@ RandomState CustomerRandom::Save() const
     output.imbue(locale);
     output << engine_;
     RandomState state;
-    state.algorithm = "mt19937_64-demand-v2";
     state.engine = output.str();
     return state;
 }
@@ -92,7 +88,6 @@ RandomState CustomerRandom::Create()
     output.imbue(locale);
     output << engine;
     RandomState state;
-    state.algorithm = "mt19937_64-demand-v2";
     state.engine = output.str();
     return state;
 }

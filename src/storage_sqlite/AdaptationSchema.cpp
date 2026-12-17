@@ -1,23 +1,9 @@
 #include "Schema.h"
-#include <stdexcept>
 
 namespace shop {
 void Schema::CreateAdaptation(SqliteConnection& connection)
 {
     connection.Execute(R"sql(
-DROP TRIGGER commands_no_update;
-DROP TRIGGER commands_no_delete;
-CREATE TABLE commands_v6 (
- id TEXT PRIMARY KEY, type INTEGER NOT NULL CHECK(type BETWEEN 0 AND 11), product_id TEXT NOT NULL,
- quantity INTEGER NOT NULL, accepted INTEGER NOT NULL CHECK(accepted IN (0,1)), code TEXT NOT NULL,
- message TEXT NOT NULL, operation_id INTEGER REFERENCES operations(id), amount INTEGER NOT NULL, expected_day INTEGER NOT NULL,
- point_id INTEGER NOT NULL CHECK(point_id>=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), target_point_id INTEGER NOT NULL
-) STRICT;
-INSERT INTO commands_v6 SELECT * FROM commands;
-DROP TABLE commands;
-ALTER TABLE commands_v6 RENAME TO commands;
-CREATE TRIGGER commands_no_update BEFORE UPDATE ON commands BEGIN SELECT RAISE(ABORT,'immutable'); END;
-CREATE TRIGGER commands_no_delete BEFORE DELETE ON commands BEGIN SELECT RAISE(ABORT,'immutable'); END;
 CREATE TABLE adaptation_settings (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), revision INTEGER NOT NULL CHECK(revision>=1)) STRICT;
 INSERT INTO adaptation_settings VALUES(1,0,1);
 CREATE TABLE demand_parameters (
@@ -26,7 +12,6 @@ CREATE TABLE demand_parameters (
  last_day INTEGER NOT NULL CHECK(last_day>=0), PRIMARY KEY(point_id,product_id),
  FOREIGN KEY(point_id,product_id) REFERENCES point_products(point_id,product_id)
 ) STRICT;
-INSERT INTO demand_parameters SELECT point_id,product_id,10.0,1.0,0,0 FROM point_products;
 CREATE TABLE demand_days (
  day INTEGER NOT NULL CHECK(day>=1), point_id INTEGER NOT NULL, product_id TEXT NOT NULL, product_name TEXT NOT NULL,
  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), algorithm TEXT NOT NULL,
@@ -51,40 +36,6 @@ CREATE TABLE adaptation_events (
 ) STRICT;
 CREATE TRIGGER adaptation_events_no_update BEFORE UPDATE ON adaptation_events BEGIN SELECT RAISE(ABORT,'immutable'); END;
 CREATE TRIGGER adaptation_events_no_delete BEFORE DELETE ON adaptation_events BEGIN SELECT RAISE(ABORT,'immutable'); END;
-PRAGMA user_version=6;
 )sql");
-}
-
-void Schema::MigrateAdaptation(SqliteConnection& connection, const std::filesystem::path& path)
-{
-    std::int64_t suffix = 1;
-    std::filesystem::path backup;
-    while (true) {
-        const auto number = std::to_string(suffix);
-        backup = path;
-        backup += ".v5.backup-" + number;
-        const bool exists = std::filesystem::exists(backup);
-        if (!exists) break;
-        ++suffix;
-    }
-    connection.Backup(backup);
-    connection.Execute("PRAGMA foreign_keys=OFF");
-    connection.Execute("BEGIN IMMEDIATE");
-    try {
-        CreateAdaptation(connection);
-        CheckForeignKeys(connection);
-        {
-            SqliteStatement check(connection, "PRAGMA quick_check");
-            const bool found = check.Row();
-            const auto result = found ? check.Text(0) : "";
-            if (result != "ok") throw std::runtime_error("Проверка миграции адаптации не пройдена.");
-        }
-        connection.Execute("COMMIT");
-    } catch (...) {
-        connection.Rollback();
-        connection.Execute("PRAGMA foreign_keys=ON");
-        throw;
-    }
-    connection.Execute("PRAGMA foreign_keys=ON");
 }
 }

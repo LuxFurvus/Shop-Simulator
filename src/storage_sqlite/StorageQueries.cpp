@@ -13,7 +13,8 @@ public:
 void TableSelection::Validate(const TableQuery& query)
 {
     const auto length = query.search.size();
-    if (query.page < 1 || query.page > 1000000000 || length > 800 || query.fromDay < 0 || query.toDay < 0 || query.pointId < 0 || query.type < -1 || query.type > 17 || (query.toDay != 0 && query.fromDay > query.toDay)) {
+    const auto lastType = static_cast<int>(OperationType::NetworkDayClosed);
+    if (query.page < 1 || query.page > 1000000000 || length > 800 || query.fromDay < 0 || query.toDay < 0 || query.pointId < 0 || query.type < -1 || query.type > lastType || (query.toDay != 0 && query.fromDay > query.toDay)) {
         throw std::invalid_argument("Некорректные параметры страницы или диапазона дней.");
     }
     if (query.source != "" && query.source != "manual" && query.source != "system" && query.source != "automation" && query.source != "simulation") {
@@ -97,7 +98,6 @@ OperationPage StorageSqlite::Operations(const TableQuery& query)
     else if (query.sort == "day") sort = "o.day";
     else if (query.sort == "total") sort = "o.total";
     else if (query.sort == "cashDelta") sort = "o.cash_delta";
-    else if (query.sort == "debtDelta") sort = "o.debt_delta";
     else if (query.sort == "walletDelta") sort = "(o.wallet_after-o.wallet_before)";
     else throw std::invalid_argument("Неизвестная сортировка операций.");
     const std::string where = R"sql( WHERE
@@ -216,11 +216,15 @@ void StorageSqlite::FillJournalSources(JournalEntry& entry, bool details)
     const auto& operation = entry.operation;
     const bool grouped = operation.type == OperationType::DayClosed && !operation.commandId.empty();
     if (grouped) {
-        SqliteStatement ids(*connection_, "SELECT id FROM operations WHERE command_id=? AND day=? AND point_id=? AND type IN (6,7,8) AND id<=? ORDER BY id");
+        SqliteStatement ids(*connection_, "SELECT id FROM operations WHERE command_id=?1 AND day=?2 AND point_id=?3 AND type IN (?5,?6) AND id<=?4 ORDER BY id");
         ids.Bind(1, operation.commandId);
         ids.Bind(2, operation.day);
         ids.Bind(3, operation.pointId);
         ids.Bind(4, operation.id);
+        const auto rentType = static_cast<std::int64_t>(OperationType::RentAccrued);
+        const auto closedType = static_cast<std::int64_t>(OperationType::DayClosed);
+        ids.Bind(5, rentType);
+        ids.Bind(6, closedType);
         while (ids.Row()) {
             const auto id = ids.Integer(0);
             entry.operationIds.push_back(id);

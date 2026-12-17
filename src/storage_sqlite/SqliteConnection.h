@@ -20,7 +20,6 @@ public:
     sqlite3* Handle() const;
     void Execute(const char* sql);
     void Rollback() noexcept;
-    void Backup(const std::filesystem::path& path);
     void Checkpoint();
 };
 

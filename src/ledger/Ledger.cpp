@@ -153,9 +153,8 @@ std::int64_t Ledger::Difference(std::int64_t after, std::int64_t before)
 void Ledger::AddEffects(Operation& operation)
 {
     operation.cashDelta = Difference(operation.cashAfter, operation.cashBefore);
-    operation.debtDelta = Difference(operation.debtAfter, operation.debtBefore);
     operation.walletDelta = Difference(operation.walletAfter, operation.walletBefore);
-    if (operation.type == OperationType::NetworkDayClosed || (operation.type == OperationType::DayClosed && operation.modelVersion < 5)) {
+    if (operation.type == OperationType::NetworkDayClosed) {
         const auto maximum = (std::numeric_limits<std::int64_t>::max)();
         if (operation.day == maximum) throw std::overflow_error("Некорректный переход игрового дня.");
         operation.nextDay = operation.day + 1;

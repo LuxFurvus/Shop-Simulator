@@ -76,7 +76,7 @@ SimulationJob DayProcessor::Run(IStorage& storage, const SimulationJob& job)
             auto facts = storage.DaySales(day, point.id);
             for (auto& fact : facts) {
                 fact.enabled = snapshot.enabled;
-                fact.algorithm = snapshot.enabled ? "mt19937_64-weighted53-v1" : "mt19937_64-fisher-yates-v1";
+                fact.algorithm = snapshot.enabled ? "mt19937_64-weighted53" : "mt19937_64-fisher-yates";
                 for (const auto& product : startingProducts) {
                     if (product.id == fact.productId) fact.startingStock = product.stock;
                 }

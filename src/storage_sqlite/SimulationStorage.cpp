@@ -20,20 +20,18 @@ std::int64_t SummaryArithmetic::Subtract(std::int64_t left, std::int64_t right)
 
 RandomState StorageSqlite::LoadRandom()
 {
-    SqliteStatement query(*connection_, "SELECT algorithm,engine FROM random_state WHERE id=1");
+    SqliteStatement query(*connection_, "SELECT engine FROM random_state WHERE id=1");
     const bool found = query.Row();
     if (!found) throw std::runtime_error("В сохранении отсутствует генератор покупателей.");
     RandomState state;
-    state.algorithm = query.Text(0);
-    state.engine = query.Text(1);
+    state.engine = query.Text(0);
     return state;
 }
 
 void StorageSqlite::SaveRandom(const RandomState& random)
 {
-    SqliteStatement update(*connection_, "UPDATE random_state SET algorithm=?,engine=? WHERE id=1");
-    update.Bind(1, random.algorithm);
-    update.Bind(2, random.engine);
+    SqliteStatement update(*connection_, "UPDATE random_state SET engine=? WHERE id=1");
+    update.Bind(1, random.engine);
     update.Done();
 }
 
@@ -96,16 +94,28 @@ DaySummary StorageSqlite::SummarizeDay(std::int64_t day, std::int64_t pointId)
     summary.wallet = state.wallet;
     summary.products = state.products;
     SqliteStatement totals(*connection_, R"sql(SELECT
- COALESCE(SUM(CASE WHEN source='simulation' AND type IN (2,3) THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN source='simulation' AND type=2 THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN source='simulation' AND type=3 THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN type=2 THEN total ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN type=1 THEN total ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN type=6 THEN total ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN type IN (11,12) THEN total ELSE 0 END),0)
- FROM operations WHERE day=? AND point_id=?)sql");
+ COALESCE(SUM(CASE WHEN source='simulation' AND type IN (?3,?4) THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN source='simulation' AND type=?3 THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN source='simulation' AND type=?4 THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN type=?3 THEN total ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN type=?5 THEN total ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN type=?6 THEN total ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN type IN (?7,?8) THEN total ELSE 0 END),0)
+ FROM operations WHERE day=?1 AND point_id=?2)sql");
     totals.Bind(1, day);
     totals.Bind(2, pointId);
+    const auto saleType = static_cast<std::int64_t>(OperationType::Sale);
+    const auto unfulfilledType = static_cast<std::int64_t>(OperationType::Unfulfilled);
+    const auto supplyType = static_cast<std::int64_t>(OperationType::Supply);
+    const auto rentType = static_cast<std::int64_t>(OperationType::RentAccrued);
+    const auto upgradedType = static_cast<std::int64_t>(OperationType::PointUpgraded);
+    const auto expansionType = static_cast<std::int64_t>(OperationType::ExpansionExpense);
+    totals.Bind(3, saleType);
+    totals.Bind(4, unfulfilledType);
+    totals.Bind(5, supplyType);
+    totals.Bind(6, rentType);
+    totals.Bind(7, upgradedType);
+    totals.Bind(8, expansionType);
     const bool found = totals.Row();
     if (!found) throw std::runtime_error("Не удалось получить итог дня.");
     summary.requests = totals.Integer(0);

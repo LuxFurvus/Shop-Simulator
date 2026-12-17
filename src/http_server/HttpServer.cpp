@@ -388,7 +388,7 @@ void HttpServerState::SimulationRequest(const httplib::Request& request, httplib
             const auto day = JsonCodec::Number(parameter);
             const auto point = PointParameter(request, 0);
             const auto summary = application_.Summary(day, point);
-            if (!summary) { Error(response, 404, "not_found", "Сводка не найдена. Для дней предыдущих версий используйте финансовый отчёт."); return; }
+            if (!summary) { Error(response, 404, "not_found", "Итог за выбранный день в указанной области не найден."); return; }
             const auto body = JsonCodec::Summary(*summary);
             response.set_content(body, "application/json; charset=utf-8");
             return;

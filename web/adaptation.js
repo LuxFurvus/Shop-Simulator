@@ -122,7 +122,7 @@ export class AdaptationUi {
     const title = AdaptationUi.Make("h3", "", "Как данные изменили спрос");
     container.append(title);
     if (days.length === 0) {
-      const empty = AdaptationUi.Make("p", "help", "Данные адаптации не собирались. Старые дни не пересчитываются.");
+      const empty = AdaptationUi.Make("p", "help", "Для выбранного дня нет данных адаптации.");
       container.append(empty);
       return;
     }

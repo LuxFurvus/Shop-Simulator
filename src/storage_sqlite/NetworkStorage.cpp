@@ -36,7 +36,8 @@ GameState StorageSqlite::LoadState()
             product.purchasePrice = products.Integer(2);
             product.retailPrice = products.Integer(3);
             product.stock = products.Integer(4);
-            if (product.stock < 0 || product.retailPrice < product.purchasePrice) throw std::runtime_error("Некорректные товары в сохранении.");
+            const auto priceLimit = StateModel::MaximumRetailPrice(product.purchasePrice);
+            if (product.purchasePrice <= 0 || product.stock < 0 || product.retailPrice < product.purchasePrice || product.retailPrice > priceLimit) throw std::runtime_error("Некорректные товары в сохранении.");
             used = StateModel::Add(used, product.stock);
             point.products.push_back(product);
         }

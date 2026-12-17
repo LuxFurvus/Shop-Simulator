@@ -312,7 +312,7 @@ class UiController {
     const table = this.#element("operations");
     const nodes = [];
     const keys = new Set();
-    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", debt_payment: "Оплата долга", day_closed: "Аренда и завершение дня", auto_supply_rejected: "Автозакупка отклонена", automation_rule_changed: "Изменение автозакупки", point_upgraded: "Улучшение магазина", expansion_expense: "Расход на открытие", point_opened: "Создание точки", transfer_out: "Исходящий перевод", transfer_in: "Входящий перевод", network_stage_changed: "Переход к сети", network_day_closed: "Общий день завершён" };
+    const names = { opening: "Начальный капитал", supply: "Поставка", sale: "Продажа", unfulfilled: "Нет товара", withdrawal: "Изъятие", price_change: "Изменение цены", rent_accrued: "Аренда начислена", day_closed: "Аренда и завершение дня", auto_supply_rejected: "Автозакупка отклонена", automation_rule_changed: "Изменение автозакупки", point_upgraded: "Улучшение магазина", expansion_expense: "Расход на открытие", point_opened: "Создание точки", transfer_out: "Исходящий перевод", transfer_in: "Входящий перевод", network_stage_changed: "Переход к сети", network_day_closed: "Общий день завершён" };
     for (const operation of operations) {
       keys.add(operation.id);
       const existing = this.#operationRows.get(operation.id);
@@ -379,29 +379,73 @@ class UiController {
     }
   }
 
+  #validPending(pending) {
+    if (pending === null || typeof pending !== "object" || typeof pending.path !== "string") return false;
+    const command = pending.command;
+    if (command === null || typeof command !== "object") return false;
+    const definitions = {
+      "/api/supply": ["id", "pointId", "productId", "quantity"],
+      "/api/sale": ["id", "pointId", "productId", "quantity"],
+      "/api/withdraw": ["id", "pointId", "amount"],
+      "/api/price": ["id", "pointId", "productId", "retailPrice"],
+      "/api/end-day": ["id", "expectedDay"],
+      "/api/simulation": ["id", "expectedDay", "days"],
+      "/api/automation": ["id", "pointId", "productId", "enabled", "threshold", "target"],
+      "/api/development/upgrade": ["id", "pointId"],
+      "/api/development/open-point": ["id", "pointId"],
+      "/api/transfer": ["id", "pointId", "targetPointId", "amount"],
+      "/api/adaptation": ["id", "pointId", "enabled"],
+      "/api/adaptation/reset": ["id", "pointId"]
+    };
+    const known = Object.hasOwn(definitions, pending.path);
+    if (!known) return false;
+    const expected = definitions[pending.path];
+    const keys = Object.keys(command);
+    if (keys.length !== expected.length || typeof command.id !== "string") return false;
+    const validId = /^[a-zA-Z0-9-]{16,80}$/.test(command.id);
+    if (!validId) return false;
+    for (const field of expected) {
+      const present = Object.hasOwn(command, field);
+      if (!present) return false;
+      const value = command[field];
+      if (field === "id") continue;
+      if (field === "productId") {
+        if (typeof value !== "string" || value.length === 0) return false;
+      } else if (field === "enabled") {
+        if (typeof value !== "boolean") return false;
+      } else if (field === "amount" || field === "retailPrice") {
+        if (typeof value !== "string") return false;
+        const decimal = /^[0-9]{1,19}$/.test(value);
+        if (!decimal) return false;
+        const amount = BigInt(value);
+        if (amount <= 0n || amount > 9223372036854775807n) return false;
+      } else {
+        const integer = Number.isSafeInteger(value);
+        const minimum = field === "threshold" || field === "target" ? 0 : 1;
+        if (!integer || value < minimum) return false;
+        if (field === "quantity" && value > 2147483647) return false;
+        if (field === "days" && value > 365) return false;
+      }
+    }
+    return true;
+  }
+
   #restorePending() {
     try {
       const text = sessionStorage.getItem("shop-pending-command");
       if (!text) return;
       const pending = JSON.parse(text);
-      const tradePath = pending.path === "/api/supply" || pending.path === "/api/sale";
-      const validQuantity = Number.isInteger(pending.command.quantity);
-      const validTrade = tradePath && validQuantity && typeof pending.command.productId === "string";
-      const validWithdraw = pending.path === "/api/withdraw" && typeof pending.command.amount === "string";
-      const validPrice = pending.path === "/api/price" && typeof pending.command.productId === "string" && typeof pending.command.retailPrice === "string";
-      const validDay = pending.path === "/api/end-day" && Number.isInteger(pending.command.expectedDay);
-      const validSimulation = pending.path === "/api/simulation" && Number.isInteger(pending.command.expectedDay) && Number.isInteger(pending.command.days);
-      const validRule = pending.path === "/api/automation" && typeof pending.command.productId === "string" && typeof pending.command.enabled === "boolean" && Number.isInteger(pending.command.pointId) && Number.isInteger(pending.command.threshold) && Number.isInteger(pending.command.target);
-      const validDevelopment = pending.path === "/api/development/upgrade" || pending.path === "/api/development/open-point" || pending.path === "/api/transfer";
-      const validAdaptation = pending.path === "/api/adaptation/reset" || (pending.path === "/api/adaptation" && typeof pending.command.enabled === "boolean");
-      if ((validTrade || validWithdraw || validPrice || validDay || validSimulation || validRule || validDevelopment || validAdaptation) && typeof pending.command.id === "string") {
-        if (!validDay && !validSimulation && pending.command.pointId === undefined) pending.command.pointId = 1;
-        if (!validDay && !validSimulation) {
-          this.#selectedPoint = pending.command.pointId;
-          this.#api.setPointId(this.#selectedPoint);
-        }
-        this.#pending = pending;
+      const valid = this.#validPending(pending);
+      if (!valid) {
+        sessionStorage.removeItem("shop-pending-command");
+        return;
       }
+      const global = pending.path === "/api/end-day" || pending.path === "/api/simulation";
+      if (!global) {
+        this.#selectedPoint = pending.command.pointId;
+        this.#api.setPointId(this.#selectedPoint);
+      }
+      this.#pending = pending;
     } catch {
       this.#pending = null;
     }
