@@ -163,7 +163,29 @@ target_link_libraries(ShopSimulator PRIVATE WindowsHost)
 # Retain the project's sole global main() while launching without a console window.
 target_link_options(ShopSimulator PRIVATE /ENTRY:mainCRTStartup)
 
-foreach(SHOP_TARGET IN ITEMS Catalog TradeRules Development Ledger Reporting Simulation Automation Adaptation Application StorageSqlite JsonCodec WebAssets HttpServer WindowsHost ShopSimulator)
+# GoogleTest 1.17.0 is pinned to its release commit; only ShopTests uses it.
+include(FetchContent)
+set(BUILD_GMOCK OFF CACHE BOOL "Build GoogleMock" FORCE)
+set(INSTALL_GTEST OFF CACHE BOOL "Install GoogleTest" FORCE)
+set(gtest_build_tests OFF CACHE BOOL "Build GoogleTest's own tests" FORCE)
+set(gtest_build_samples OFF CACHE BOOL "Build GoogleTest samples" FORCE)
+set(gtest_force_shared_crt OFF CACHE BOOL "Use the shared MSVC runtime for GoogleTest" FORCE)
+FetchContent_Declare(googletest
+    URL https://github.com/google/googletest/archive/52eb8108c5bdec04579160ae17225d66034bd723.zip
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(googletest)
+# The directory property also works with the project's minimum CMake 3.25.
+set_property(DIRECTORY "${googletest_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+
+add_executable(ShopTests EXCLUDE_FROM_ALL tests/TradeRules.test.cpp)
+target_link_libraries(ShopTests PRIVATE TradeRules GTest::gtest_main)
+
+enable_testing()
+include(GoogleTest)
+gtest_discover_tests(ShopTests DISCOVERY_MODE PRE_TEST)
+
+foreach(SHOP_TARGET IN ITEMS Catalog TradeRules Development Ledger Reporting Simulation Automation Adaptation Application StorageSqlite JsonCodec WebAssets HttpServer WindowsHost ShopSimulator ShopTests)
     target_compile_options(${SHOP_TARGET} PRIVATE /utf-8 /W4 /permissive-)
 endforeach()
 
