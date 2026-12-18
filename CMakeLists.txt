@@ -178,8 +178,16 @@ FetchContent_MakeAvailable(googletest)
 # The directory property also works with the project's minimum CMake 3.25.
 set_property(DIRECTORY "${googletest_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 
-add_executable(ShopTests EXCLUDE_FROM_ALL tests/TradeRules.test.cpp)
-target_link_libraries(ShopTests PRIVATE TradeRules GTest::gtest_main)
+add_executable(ShopTests EXCLUDE_FROM_ALL
+    tests/TradeRules.test.cpp
+    tests/Ledger.test.cpp
+    tests/Reporting.test.cpp
+    tests/Automation.test.cpp
+    tests/Simulation.test.cpp
+    tests/Development.test.cpp
+    tests/Adaptation.test.cpp)
+target_link_libraries(ShopTests PRIVATE
+    TradeRules Ledger Reporting Automation Simulation Development Adaptation GTest::gtest_main)
 
 enable_testing()
 include(GoogleTest)
