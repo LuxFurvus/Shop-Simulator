@@ -33,5 +33,3 @@ Prefer named intermediate variables over nested function calls; do not call a fu
 # Тесты и Сборка
 
 Сборку не выполняй.
-
-Тесты не создавай.
